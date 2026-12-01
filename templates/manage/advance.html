@@ -34,10 +34,9 @@
       {% if f.matches %}
         <h3 class="muted small upper">First round</h3>
         <ol class="matchups">
-          {% for home, away in f.matches %}
+          {% for match in f.matches %}
             <li>
-              {% include "partials/seed_line.html" with s=home %}
-              {% include "partials/seed_line.html" with s=away %}
+              {% for s in match %}{% include "partials/seed_line.html" %}{% endfor %}
             </li>
           {% endfor %}
         </ol>

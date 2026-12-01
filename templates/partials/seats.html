@@ -1,0 +1,3 @@
+{# players of a multi-player match, in finishing order once played #}
+{% for s in g.ranked_seats %}<div class="side {% if g.has_result %}{% if s.position == 1 or g.stage.kind == 'tko' and s.position <= 2 %}win{% else %}loss{% endif %}{% endif %}"><span class="name {% if not s.team_id %}placeholder{% endif %}">{% if s.position %}<span class="pos">{{ s.position }}</span>{% endif %}{{ s.label }}</span><span class="score">{% if s.score is not None %}{{ s.score }}{% endif %}</span></div>
+{% endfor %}

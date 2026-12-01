@@ -259,6 +259,17 @@ results is never re-paired.
 
 ---
 
+### 7.5 Multi-player tables — `engine.tables`
+Stages of kind `tables` (open tables) and `tko` (table knockout) have games with seats (`GameSeat`: team, source,
+position, optional score) instead of home/away.
+- **Open tables**: everyone in the category takes part; games are created when drawn (`services.tables`). A draw takes
+  four people (five when that seats everyone available), least played first, avoiding people who already met. Auto-queue
+  holds a table when three or more of the draw just played each other and other games are still going. Absent people
+  (`Team.present`) are never drawn. `config.matches`: target per person; only the first that many count.
+- Points per position from `config.points`. Tiebreakers: points, average score, wins, second places (configurable).
+- The stage is complete when it is closed (`closed_at`); people absent at that moment don't qualify (`config.excluded`).
+- **Table knockout**: 3–5 per table, best two advance, to one final. Same source/confirmation rules as §1.3 and §9.
+
 ## 8. Standings
 
 ### 8.1 Table columns
@@ -398,7 +409,7 @@ Public (read, same visibility rules as the site):
 Organizer (session auth + CSRF header):
 | Method | Path | Body |
 |---|---|---|
-| POST | `/api/manage/<slug>/games/<id>/result/` | `{home_score, away_score, winner_side?, confirm?}` → `{ok}` or `{needs_confirmation, affected[]}` |
+| POST | `/api/manage/<slug>/games/<id>/result/` | `{home_score, away_score, winner_side?, confirm?}` → `{ok}` or `{needs_confirmation, affected[]}`. Multi-player: `{players: [{team, position, score?}], confirm?}` |
 | POST | `/api/manage/<slug>/games/<id>/move/` | `{space_id, start}` or `{unschedule: true}` |
 
 ## 16. Screens (organizer)

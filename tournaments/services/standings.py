@@ -1,6 +1,7 @@
 """Derived standings, bracket placements and rankings (SPEC §8)."""
 from dataclasses import dataclass
 
+from engine.tables import ADVANCE, DEFAULT_POINTS, DEFAULT_TABLE_TIEBREAKERS, table_standings
 from engine.standings import (
     DEFAULT_RR_TIEBREAKERS,
     DEFAULT_SWISS_TIEBREAKERS,
@@ -10,13 +11,14 @@ from engine.standings import (
 )
 
 from ..models import Game, Stage
+from .common import SEATS
 
 
 def stage_games(stage):
     return list(
         stage.games.select_related("home_team", "away_team", "pool", "space", "space__venue",
                                    "home_entry__team", "away_entry__team", "home_prev", "away_prev")
-        .order_by("id")
+        .prefetch_related(*SEATS).order_by("id")
     )
 
 
@@ -27,6 +29,8 @@ def points_config(tournament):
 def tiebreakers_for(stage):
     if stage.tiebreakers:
         return stage.tiebreakers
+    if stage.kind == Stage.Kind.TABLES:
+        return DEFAULT_TABLE_TIEBREAKERS
     return DEFAULT_SWISS_TIEBREAKERS if stage.kind == Stage.Kind.SWISS else DEFAULT_RR_TIEBREAKERS
 
 
@@ -62,6 +66,12 @@ class TableRow:
     tie_unresolved: bool = False
     shared: bool = False
     alive: bool = False
+    # open tables
+    multi: bool = False
+    counted: int = 0
+    seconds: int = 0
+    average: float = 0.0
+    pig_score: float | None = None
 
 
 def pool_table(pool, games=None, entries=None):
@@ -156,7 +166,61 @@ def bracket_placements(pool, games=None, entries=None):
     return rows
 
 
+def tables_table(pool, games=None, entries=None):
+    """Open tables: points by finishing position."""
+    stage, cfg = pool.stage, pool.stage.config or {}
+    entries = entries if entries is not None else list(pool.entries.select_related("team"))
+    teams = {e.team_id: e.team for e in entries if e.team_id}
+    games = games if games is not None else [g for g in stage_games(stage) if g.pool_id == pool.id]
+    rows = table_standings(
+        list(teams),
+        [[(s.team_id, s.position, s.score) for s in g.seats.all() if s.team_id]
+         for g in sorted(games, key=lambda g: g.index) if g.has_result],
+        cfg.get("points") or DEFAULT_POINTS,
+        tiebreakers_for(stage),
+        limit=cfg.get("matches") or None,
+        seeds={e.team_id: e.position for e in entries if e.team_id},
+        names={k: t.name for k, t in teams.items()},
+    )
+    return [
+        TableRow(rank=r.rank, team=teams[r.team], gp=r.gp, w=r.w, pts=r.pts, tie_unresolved=r.tie_unresolved,
+                 multi=True, counted=r.counted, seconds=r.seconds, average=r.average,
+                 pig_score=r.pig_score if r.scored else None)
+        for r in rows
+    ]
+
+
+def knockout_placements(pool, games=None, entries=None):
+    """Table knockout: later rounds first, then finishing position at the last table."""
+    entries = entries if entries is not None else list(pool.entries.select_related("team"))
+    seeds = {e.team_id: e.position for e in entries if e.team_id}
+    teams = {e.team_id: e.team for e in entries if e.team_id}
+    games = games if games is not None else [g for g in stage_games(pool.stage) if g.pool_id == pool.id]
+    final_round = max((g.round for g in games), default=0)
+    last = {}
+    for g in sorted(games, key=lambda g: (g.round, g.id)):
+        for s in g.seats.all():
+            if s.team_id in teams:
+                last[s.team_id] = (g, s.position)
+    groups = {}
+    for t in teams:
+        g, position = last.get(t, (None, None))
+        out = g is not None and g.has_result and position and (g.round == final_round or position > ADVANCE)
+        # Without a decided last match the player is still in.
+        groups.setdefault((1, -g.round, position) if out else (0, 0, 0), []).append(t)
+    rows, cur = [], 1
+    for key in sorted(groups):
+        members = sorted(groups[key], key=lambda t: seeds[t])
+        rows += [TableRow(rank=cur, team=teams[t], shared=len(members) > 1, alive=key[0] == 0) for t in members]
+        cur += len(members)
+    return rows
+
+
 def pool_standings(pool, games=None, entries=None):
+    if pool.stage.kind == Stage.Kind.TABLES:
+        return tables_table(pool, games, entries)
+    if pool.stage.kind == Stage.Kind.TKO:
+        return knockout_placements(pool, games, entries)
     if pool.stage.is_bracket:
         return bracket_placements(pool, games, entries)
     return pool_table(pool, games, entries)
@@ -193,4 +257,11 @@ def category_final_standings(category):
         for r in rows:
             out.append((offset + r.rank, r.team, pool.name))
         offset += len(rows)
+    if last.kind == Stage.Kind.TKO and stages[0].kind == Stage.Kind.TABLES:
+        # Whoever didn't reach the knockout follows in the order of the open tables.
+        placed = {team.id for _, team, _ in out}
+        for team, _ in stage_overall_ranking(stages[0]):
+            if team.id not in placed:
+                offset += 1
+                out.append((offset, team, stages[0].name))
     return out

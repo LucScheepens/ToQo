@@ -369,3 +369,20 @@ body.picking .court.free .plus { color: var(--accent); }
   align-items: center; border-top: 3px solid var(--accent); z-index: 5; }
 .check-line { display: flex; align-items: center; gap: .5rem; font-weight: 600; }
 .check-line input { width: 1.1rem; height: 1.1rem; }
+
+/* multi-player matches */
+.side .pos { display: inline-block; min-width: 1.2rem; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 600; }
+.qcard .q-seat { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qcard .q-discard { margin-top: .3rem; }
+.people { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0 .6rem; }
+.person { display: inline-flex; align-items: center; gap: .45rem; padding: .25rem .6rem; border: 1px solid var(--line-2);
+  border-radius: 999px; background: var(--panel); font-size: .88rem; }
+.person label { font-weight: 600; cursor: pointer; }
+.person:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.rank-list { list-style: none; margin: 0 0 .6rem; padding: 0; display: grid; gap: .45rem; max-width: 30rem; }
+.rank-list li { display: grid; grid-template-columns: 3.4rem minmax(0, 1fr) 5.5rem; gap: .5rem; align-items: stretch; }
+.rank-list input { font-size: 1.1rem; text-align: center; width: 100%; }
+.rank-name { font: inherit; font-weight: 600; text-align: left; padding: .7rem .8rem; border: 1px solid var(--line-2);
+  border-radius: 8px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.rank-name:hover { border-color: var(--accent); }
+.rank-list li.placed .rank-name { border-color: var(--accent); background: var(--accent-soft); }

@@ -2,7 +2,9 @@
 from django.urls import reverse
 from django.utils import timezone
 
-from ..models import Entry, Game, Space, Tournament
+from engine.tables import SEATS as TABLE_SEATS
+
+from ..models import Entry, Game, Space, Stage, Tournament
 from .common import ServiceError, log, touch
 from .scheduling import find_conflicts, is_playable, tournament_games
 
@@ -19,18 +21,23 @@ def _errors(tournament):
         errors.append("Add at least one category.")
     for c in cats:
         n = c.teams.count()
-        if n < 2:
+        first = c.stages.first()
+        if first and first.kind == Stage.Kind.TABLES:
+            if n < TABLE_SEATS:
+                errors.append(f"{c.name}: add at least {TABLE_SEATS} players.")
+        elif n < 2:
             errors.append(f"{c.name}: add at least two teams.")
-        if not c.stages.exists():
+        if first is None:
             errors.append(f"{c.name}: choose a format.")
             continue
-        first = c.stages.first()
         for e in Entry.objects.filter(pool__stage__category=c).select_related("pool__stage", "pool"):
             if e.pool.stage_id == first.id:
                 if not e.team_id:
                     errors.append(f"{c.name}: {e.pool.name} slot {e.position} has no team.")
             elif not e.team_id and not e.has_source:
                 errors.append(f"{c.name} · {e.pool.stage.name}: {e.pool.name} slot {e.position} has no team or source.")
+            elif e.source_pool_id and e.source_pool.stage.kind == Stage.Kind.TABLES:
+                pass  # people may still sign up; the knockout is sized when the open tables close
             elif e.source_pool_id and e.source_rank > e.source_pool.entries.count():
                 errors.append(f"{c.name} · {e.pool.stage.name}: {e.source_label} doesn't exist.")
         placed = set(Entry.objects.filter(pool__stage=first).values_list("team_id", flat=True))
@@ -78,8 +85,8 @@ def checklist(tournament):
         {"label": "Tournament information", "done": True, "url": reverse("m_settings", args=[slug])},
         {"label": "Categories", "done": bool(cats), "url": reverse("m_categories", args=[slug]),
          "detail": f"{len(cats)} categor{'y' if len(cats) == 1 else 'ies'}"},
-        {"label": "Teams", "done": has_teams, "url": reverse("m_teams", args=[slug]),
-         "detail": f"{sum(c.teams.count() for c in cats)} teams"},
+        {"label": f"{tournament.team_noun}s", "done": has_teams, "url": reverse("m_teams", args=[slug]),
+         "detail": f"{sum(c.teams.count() for c in cats)} {tournament.team_noun.lower()}s"},
         {"label": "Format", "done": has_format, "url": reverse("m_format", args=[slug])},
         {"label": "Stages & advancement", "done": slots_ok, "url": reverse("m_format", args=[slug])},
         {"label": "Venues", "done": spaces > 0, "url": reverse("m_venues", args=[slug]),

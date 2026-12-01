@@ -14,6 +14,12 @@
 
 <div class="split">
 <div>
+{% if stage.kind == 'tables' %}
+<div class="panel">
+  <h2>{{ teams|length }} {{ t.team_noun|lower }}{{ teams|length|pluralize }}</h2>
+  <p>Everyone on the <a href="{% url 'm_teams' t.slug %}?cat={{ cat.id }}">{{ t.team_noun|lower }}s page</a> takes part. Matches of four are drawn on the <a href="{% url 'm_queue' t.slug %}">queue board</a> as {{ t.space_noun|lower }}s become free; a fifth player joins when that lets everybody play.</p>
+</div>
+{% else %}
 {% for p in pools %}
   <div class="panel">
     <div class="panel-head">
@@ -61,10 +67,11 @@
   </div>
 {% endfor %}
 <form method="post" class="btn-row">{% csrf_token %}<input type="hidden" name="action" value="add_pool"><button class="btn btn-ghost btn-sm">+ Add {% if stage.is_bracket %}flight{% else %}pool{% endif %}</button></form>
+{% endif %}
 
 <div class="panel">
   <h2>Games in this stage</h2>
-  <div class="game-list">{% for g in games %}{% if not g.is_bye %}{% include "partials/game_row.html" with manage=True %}{% endif %}{% empty %}<p class="muted">No games — add slots.</p>{% endfor %}</div>
+  <div class="game-list">{% for g in games %}{% if not g.is_bye %}{% include "partials/game_row.html" with manage=True %}{% endif %}{% empty %}<p class="muted">{% if stage.kind == 'tables' %}No matches yet.{% else %}No games — add slots.{% endif %}</p>{% endfor %}</div>
 </div>
 </div>
 
@@ -103,9 +110,10 @@
     {% if stage.kind == 'se' %}{% include "partials/field.html" with field=form.placement %}{% endif %}
     {% if stage.kind == 'de' %}{% include "partials/field.html" with field=form.grand_final_reset %}{% endif %}
     {% if stage.kind == 'swiss' %}{% include "partials/field.html" with field=form.rounds %}{% include "partials/field.html" with field=form.first_round %}{% endif %}
+    {% if stage.kind == 'tables' %}{% include "partials/field.html" with field=form.points %}{% include "partials/field.html" with field=form.matches %}{% endif %}
     {% if not stage.is_bracket %}
       <h3>Tiebreakers</h3>
-      <p class="muted small">Applied in order. Remaining ties fall back to seed.</p>
+      <p class="muted small">Applied in order. Remaining ties fall back to seed.{% if stage.kind == 'tables' %} Choose “Average points per match” first if not everyone plays equally often.{% endif %}</p>
       {% for current in tbs %}
         <div class="field check"><span class="muted small" style="width:1.2rem">{{ forloop.counter }}.</span><select name="tb{{ forloop.counter0 }}"><option value="">—</option>
           {% for key, label in tiebreaker_choices %}<option value="{{ key }}" {% if key == current %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>

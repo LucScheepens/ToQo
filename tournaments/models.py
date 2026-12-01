@@ -19,12 +19,14 @@ SPORTS = [
     ("baseball", "Baseball"),
     ("softball", "Softball"),
     ("ultimate", "Ultimate"),
+    ("pass_the_pigs", "Pass the Pigs"),
     ("other", "Other"),
 ]
 SPACE_NOUN = {
     "soccer": "Field", "ultimate": "Field", "baseball": "Diamond", "softball": "Diamond",
-    "hockey": "Rink",
+    "hockey": "Rink", "pass_the_pigs": "Table",
 }
+PLAYER_SPORTS = {"pass_the_pigs"}  # individuals rather than teams
 
 
 class Tournament(models.Model):
@@ -87,6 +89,10 @@ class Tournament(models.Model):
         return SPACE_NOUN.get(self.sport, "Court")
 
     @property
+    def team_noun(self):
+        return "Player" if self.sport in PLAYER_SPORTS else "Team"
+
+    @property
     def is_live(self):
         return self.status != self.Status.DRAFT
 
@@ -138,6 +144,7 @@ class Category(models.Model):
         ("swiss", "Swiss ladder"),
         ("rr_playoff", "Round robin → playoffs"),
         ("swiss_tiers", "Swiss seeding → tiered knockouts"),
+        ("tables", "Open tables → table knockout (4 players per match)"),
         ("custom", "Custom"),
     ]
     tournament = models.ForeignKey(Tournament, on_delete=models.CASCADE, related_name="categories")
@@ -165,6 +172,7 @@ class Team(models.Model):
                                              help_text="Used by the Swiss seeding → tiered knockouts format.")
     contact = models.CharField(max_length=200, blank=True)
     order = models.PositiveIntegerField(default=0)
+    present = models.BooleanField(default=True)  # open tables: may be drawn into a match
 
     class Meta:
         ordering = ["order", "id"]
@@ -180,6 +188,8 @@ class Stage(models.Model):
         SE = "se", "Single elimination"
         DE = "de", "Double elimination"
         SWISS = "swiss", "Swiss"
+        TABLES = "tables", "Open tables"
+        TKO = "tko", "Table knockout"
 
     category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="stages")
     name = models.CharField(max_length=80)
@@ -189,6 +199,7 @@ class Stage(models.Model):
     tiebreakers = models.JSONField(default=list, blank=True)
     game_minutes = models.PositiveIntegerField(null=True, blank=True)
     advanced_at = models.DateTimeField(null=True, blank=True)
+    closed_at = models.DateTimeField(null=True, blank=True)  # open tables: no more matches are drawn
 
     class Meta:
         ordering = ["order", "id"]
@@ -198,7 +209,12 @@ class Stage(models.Model):
 
     @property
     def is_bracket(self):
-        return self.kind in (self.Kind.SE, self.Kind.DE)
+        return self.kind in (self.Kind.SE, self.Kind.DE, self.Kind.TKO)
+
+    @property
+    def is_multi(self):
+        """Matches have seats (3-5 players) instead of home/away."""
+        return self.kind in (self.Kind.TABLES, self.Kind.TKO)
 
     @property
     def duration(self):
@@ -348,7 +364,7 @@ class Game(models.Model):
         ordering = ["stage__order", "id"]
 
     def __str__(self):
-        return f"#{self.number} {self.home_label} vs {self.away_label}"
+        return f"#{self.number} {self.matchup}"
 
     # -- presentation helpers -------------------------------------------------
     def _side_label(self, side):
@@ -375,6 +391,38 @@ class Game(models.Model):
         return self._side_label("away")
 
     @property
+    def is_multi(self):
+        return self.stage.is_multi
+
+    @property
+    def seat_list(self):
+        return list(self.seats.all())
+
+    @property
+    def ranked_seats(self):
+        """Seats in finishing order once there is a result, otherwise in seat order."""
+        return sorted(self.seats.all(), key=lambda s: (s.position or 99, s.seat))
+
+    @property
+    def team_ids(self):
+        ids = [s.team_id for s in self.seats.all()] if self.is_multi else [self.home_team_id, self.away_team_id]
+        return {i for i in ids if i}
+
+    @property
+    def matchup(self):
+        if self.is_multi:
+            return " · ".join(s.label for s in self.seats.all()) or "TBD"
+        return f"{self.home_label} vs {self.away_label}"
+
+    @property
+    def result_label(self):
+        if self.is_multi:
+            return ", ".join(f"{s.position}. {s.label}" + (f" ({s.score})" if s.score is not None else "")
+                             for s in self.ranked_seats if s.position) or self.get_status_display()
+        return (f"{self.home_score}–{self.away_score}" if self.home_score is not None
+                else self.get_status_display())
+
+    @property
     def is_bye(self):
         return self.home_bye or self.away_bye
 
@@ -388,6 +436,9 @@ class Game(models.Model):
 
     @property
     def teams_known(self):
+        if self.is_multi:
+            seats = self.seats.all()
+            return bool(seats) and all(s.team_id for s in seats)
         return bool(self.home_team_id and self.away_team_id)
 
     @property
@@ -402,6 +453,8 @@ class Game(models.Model):
     def winner(self):
         if not self.has_result:
             return None
+        if self.is_multi:
+            return next((s.team for s in self.seats.all() if s.position == 1), None)
         return {"H": self.home_team, "A": self.away_team}.get(self.winner_side)
 
     @property
@@ -413,6 +466,32 @@ class Game(models.Model):
     @property
     def title(self):
         return self.label or self.code or f"Game {self.number}"
+
+
+class GameSeat(models.Model):
+    """One player in a multi-player match (open tables, table knockout)."""
+    game = models.ForeignKey(Game, on_delete=models.CASCADE, related_name="seats")
+    seat = models.PositiveIntegerField()
+    team = models.ForeignKey(Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="seats")
+    entry = models.ForeignKey(Entry, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    prev = models.ForeignKey(Game, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    prev_position = models.PositiveIntegerField(null=True, blank=True)
+    position = models.PositiveIntegerField(null=True, blank=True)  # result: finishing position
+    score = models.IntegerField(null=True, blank=True)  # result: game score, optional
+
+    class Meta:
+        ordering = ["seat"]
+        unique_together = [("game", "seat")]
+
+    @property
+    def label(self):
+        if self.team_id:
+            return self.team.name
+        if self.entry_id:
+            return self.entry.label
+        if self.prev_id:
+            return f"{self.prev.label or self.prev.code} no. {self.prev_position}"
+        return "TBD"
 
 
 class HomeBlock(models.Model):

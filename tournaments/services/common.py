@@ -3,6 +3,11 @@ from django.db import transaction
 from ..models import Activity, Tournament
 
 
+# Seats of multi-player matches, for Game querysets.
+SEATS = ("seats__team", "seats__entry__team", "seats__entry__source_pool", "seats__entry__source_stage",
+         "seats__prev")
+
+
 class ServiceError(Exception):
     """A user-facing validation error."""
 

@@ -1,7 +1,7 @@
 # ToQo
 
 Create, publish and run sports tournaments: categories, teams, round robin / single &
-double elimination / Swiss / pools → playoffs, advancement between stages, automatic
+double elimination / Swiss / pools → playoffs / four-player tables, advancement between stages, automatic
 scheduling onto courts and fields, live results, standings and brackets, and a public
 tournament site with a QR code.
 
@@ -20,6 +20,21 @@ python -m venv .venv
 Open http://127.0.0.1:8000. The demo login is `demo` / `demo-pass-123`.
 `seed_demo --finish` plays the demo to the end.
 
+## Pass the Pigs: four players per match
+
+Create a tournament with the sport **Pass the Pigs** (or choose the format *Open tables → table knockout*):
+
+1. **Players**: paste the names; mark who is here or away. Walk-ins can be added during play.
+2. **Venues**: add 4 or 5 tables. **Review & publish**.
+3. **Queue board**: *Fill all free tables*. Matches of four are drawn from whoever is free, least played first
+   and preferably people who haven't met; a fifth player joins when that lets everybody play.
+4. **Result**: tap the players in finishing order. Points per position (default 4, 3, 2, 1, 0) and an optional
+   number of matches per player are set on the stage page under Format.
+5. **Close the tables** on the queue board, choose the number of finalists, and review & fill the knockout:
+   four per table, the best two advance, up to one final.
+
+`manage.py seed_pigs` creates a demo (`--people 30 --tables 5 --matches 4`, `--finish` plays it to the end).
+
 ## Tests
 
 ```powershell
@@ -31,9 +46,9 @@ Open http://127.0.0.1:8000. The demo login is `demo` / `demo-pass-123`.
 
 | Path | What |
 |---|---|
-| `engine/` | Framework-free tournament logic: round robin, brackets, Swiss pairing, standings/tiebreakers, scheduler |
+| `engine/` | Framework-free tournament logic: round robin, brackets, Swiss pairing, multi-player tables, standings/tiebreakers, scheduler |
 | `tournaments/models.py` | Data model (SPEC §3) |
-| `tournaments/services/` | Domain operations: `structure` (formats, stages, slots), `resolution` (re-derives teams/byes/advancement from results), `results`, `transitions`, `scheduling`, `publishing`, `access` |
+| `tournaments/services/` | Domain operations: `structure` (formats, stages, slots), `resolution` (re-derives teams/byes/advancement from results), `results`, `transitions`, `scheduling`, `tables` (open tables: drawing and closing), `publishing`, `access` |
 | `tournaments/views/` | `setup` and `run` (organizer), `public` (participant site), `api` (JSON) |
 | `templates/`, `static/` | Server-rendered UI, one CSS file, one small JS file (drag & drop, live updates) |
 

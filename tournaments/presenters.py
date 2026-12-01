@@ -3,6 +3,7 @@ import re
 from collections import OrderedDict, defaultdict
 
 from .models import Game
+from .services.common import SEATS
 from .services.resolution import stage_status
 from .services.standings import category_final_standings, pool_standings, stage_games
 
@@ -18,7 +19,7 @@ def bracket_sections(games, kind):
     sections = OrderedDict()
     for g in games:
         name = SECTION.get(g.bracket, "Bracket")
-        if kind == "se" and g.bracket == "W":
+        if kind in ("se", "tko") and g.bracket == "W":
             name = "Bracket"
         cols = sections.setdefault(name, OrderedDict())
         key = (g.round,) if g.bracket != "P" else (g.code.split("-")[0], g.round)
@@ -76,5 +77,5 @@ def public_games(tournament):
     return [g for g in Game.objects.filter(stage__category__tournament=tournament).select_related(
         "stage", "stage__category", "pool", "space", "space__venue", "home_team", "away_team",
         "home_entry__team", "away_entry__team", "home_entry__source_pool", "away_entry__source_pool",
-        "home_entry__source_stage", "away_entry__source_stage", "home_prev", "away_prev")
+        "home_entry__source_stage", "away_entry__source_stage", "home_prev", "away_prev").prefetch_related(*SEATS)
         if not g.is_bye and not (g.if_necessary and g.status == Game.Status.CANCELLED)]

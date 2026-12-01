@@ -15,7 +15,7 @@
         <span class="track"><span class="knob"></span></span>Auto-queue <strong>{{ t.auto_queue|yesno:"on,off" }}</strong>
       </button>
     </form>
-    {% if live and free and ready %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="fill_all"><button class="btn btn-ghost">Fill all free {{ t.space_noun|lower }}s</button></form>{% endif %}
+    {% if live and free %}{% if ready or can_draw %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="fill_all"><button class="btn btn-ghost">Fill all free {{ t.space_noun|lower }}s</button></form>{% endif %}{% endif %}
   </div>
 </div>
 {% if not live %}<div class="callout info">Publish the tournament to start games.</div>{% endif %}
@@ -24,6 +24,10 @@
     <div><strong>{{ s.name }} is complete.</strong> <span class="muted">Every game has a result{% if s.category.stages.count > 1 %}; the next stage can now be filled from the standings{% endif %}.</span></div>
     {% if is_admin %}<a class="btn" href="{% url 'm_advance' t.slug s.id %}">Review &amp; fill the brackets →</a>{% endif %}
   </div>
+{% endfor %}
+
+{% for s in closed %}
+  <div class="callout">{{ s.name }} is closed, no new matches are drawn.{% if is_admin %} <form method="post" class="inline">{% csrf_token %}<input type="hidden" name="action" value="reopen_tables"><input type="hidden" name="stage" value="{{ s.id }}"><button class="linklike">Reopen</button></form>{% endif %}</div>
 {% endfor %}
 
 <form method="post" id="queue-move" hidden>{% csrf_token %}<input name="action"><input name="game"><input name="space"></form>
@@ -35,8 +39,10 @@
         <div class="court-head"><span class="court-name">{{ space.name }}</span><span class="badge badge-live dot-live">Live</span></div>
         <div class="qcard on-court" draggable="true" data-game="{{ g.id }}" data-live="1" title="Drag back to the list to take this game off the {{ t.space_noun|lower }}">
           <div class="q-top"><span class="chip">{{ g.pool.name }}</span><span class="q-round">{{ g|round_label }}</span></div>
+          {% if g.is_multi %}{% for s in g.seat_list %}<div class="q-seat">{{ s.label }}</div>{% endfor %}{% else %}
           <div class="q-player">{{ g.home_team.name }}</div>
           <div class="q-player">{{ g.away_team.name }}</div>
+          {% endif %}
         </div>
         <div class="court-foot">
           <span class="muted small">{{ g.started_at|minutes_since }}</span>
@@ -50,6 +56,7 @@
       <div class="court free" {% if live %}data-court="{{ space.id }}"{% endif %}>
         <div class="court-head"><span class="court-name">{{ space.name }}</span><span class="badge badge-ok">Free</span></div>
         <div class="court-empty">{% if live %}<span class="plus">+</span>Drop a game here{% else %}Free{% endif %}</div>
+        {% if live and can_draw and not ready %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="start_next"><input type="hidden" name="space" value="{{ space.id }}"><button class="btn btn-sm">Draw a match</button></form>{% endif %}
       </div>
     {% endif %}
   {% empty %}
@@ -62,6 +69,46 @@
   · {{ ready|length }} game{{ ready|length|pluralize }} ready
 </p>
 {% endif %}
+
+{% for b in boards %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>{{ b.stage.name }}{% if boards|length > 1 %} <span class="muted">{{ b.stage.category.name }}</span>{% endif %}</h2>
+    <span class="muted small">{{ b.played }} match{{ b.played|pluralize:"es" }} played · {{ b.waiting|length }} waiting · {{ b.busy|length }} in a match · {{ b.away|length }} away{% if b.target %} · {{ b.target }} matches each{% endif %}</span>
+  </div>
+  {% if b.all_done %}<div class="callout ok">Everyone who is here has played {{ b.target }} matches. You can close the tables.</div>{% endif %}
+
+  <form method="post" id="pick-{{ b.stage.id }}">{% csrf_token %}<input type="hidden" name="action" value="make_match"><input type="hidden" name="stage" value="{{ b.stage.id }}"></form>
+  <h3>Waiting</h3>
+  <div class="people">
+    {% for a in b.waiting %}
+      <span class="person"><label><input type="checkbox" name="player" value="{{ a.team.id }}" form="pick-{{ b.stage.id }}" data-hold> {{ a.team.name }}</label>
+        <span class="muted small" title="Matches played{% if a.since %}, waiting {{ a.since|minutes_since }}{% endif %}">{{ a.person.played }}×</span>
+        <form method="post" class="inline">{% csrf_token %}<input type="hidden" name="action" value="present"><input type="hidden" name="team" value="{{ a.team.id }}"><input type="hidden" name="on" value="0"><button class="linklike small" title="Not here: don't draw {{ a.team.name }}">away</button></form></span>
+    {% empty %}<span class="muted">Nobody is waiting.</span>{% endfor %}
+  </div>
+  {% if live and t.auto_queue and free and b.can_draw and b.busy %}<p class="muted small">Auto-queue leaves a {{ t.space_noun|lower }} empty for a moment when the waiting players just played each other: it starts once another {{ t.space_noun|lower }} finishes. “Draw a match” starts right away.</p>{% endif %}
+  {% if live and b.waiting %}<button class="btn btn-sm btn-ghost" form="pick-{{ b.stage.id }}">Make a match with the ticked players</button>{% endif %}
+  {% if b.away %}
+  <details style="margin-top:.8rem"><summary class="small">Away ({{ b.away|length }})</summary>
+    <div class="people">{% for a in b.away %}<span class="person">{{ a.team.name }} <form method="post" class="inline">{% csrf_token %}<input type="hidden" name="action" value="present"><input type="hidden" name="team" value="{{ a.team.id }}"><input type="hidden" name="on" value="1"><button class="linklike small">here</button></form></span>{% endfor %}</div>
+  </details>
+  {% endif %}
+  <form method="post" class="row-form" style="margin-top:.8rem">{% csrf_token %}<input type="hidden" name="action" value="add_person"><input type="hidden" name="stage" value="{{ b.stage.id }}">
+    <input type="text" name="name" maxlength="80" placeholder="Name of a late arrival" required><button class="btn btn-sm btn-ghost">Add player</button></form>
+  {% if is_admin and b.played %}
+  <details style="margin-top:.8rem" {% if b.all_done %}open{% endif %}><summary class="small">Close the tables</summary>
+    {% if b.unfinished %}<p class="muted small">First enter or discard the {{ b.unfinished }} open match{{ b.unfinished|pluralize:"es" }}. Turn auto-queue off to stop new ones from starting.</p>
+    {% else %}
+    <form method="post" class="row-form" data-confirm="Close the tables? No new matches will be drawn.">{% csrf_token %}<input type="hidden" name="action" value="close_tables"><input type="hidden" name="stage" value="{{ b.stage.id }}">
+      {% if b.has_knockout %}<div class="field"><label for="fin-{{ b.stage.id }}">Players in the knockout</label><input id="fin-{{ b.stage.id }}" type="number" name="finalists" min="4" max="{{ b.able }}" value="{{ b.finalists }}" style="width:5rem"></div>{% endif %}
+      <button class="btn btn-sm">Close {{ b.stage.name|lower }}</button></form>
+    <p class="muted small">{{ b.able }} players have played and are still here; people marked away don't qualify.</p>
+    {% endif %}
+  </details>
+  {% endif %}
+</section>
+{% endfor %}
 
 <section class="panel">
   <div class="panel-head">
@@ -77,8 +124,12 @@
     {% for g in ready %}
       <div class="qcard {{ g.pool|pool_tone }}" {% if live %}draggable="true" tabindex="0" role="button"{% endif %} data-game="{{ g.id }}" data-pool="{{ g.pool_id }}">
         <div class="q-top"><span class="chip">{{ g.pool.name }}</span><span class="q-round">{{ g|round_label }} · #{{ g.number }}</span></div>
+        {% if g.is_multi %}{% for s in g.seat_list %}<div class="q-seat">{{ s.label }}</div>{% endfor %}
+        {% if g.stage.kind == 'tables' %}<form method="post" class="q-discard" data-confirm="Discard this match? Its players go back to the waiting list.">{% csrf_token %}<input type="hidden" name="action" value="discard"><input type="hidden" name="game" value="{{ g.id }}"><button class="linklike small">Discard</button></form>{% endif %}
+        {% else %}
         <div class="q-player">{{ g.home_team.name }}</div>
         <div class="q-player">{{ g.away_team.name }}</div>
+        {% endif %}
       </div>
     {% empty %}<p class="muted empty-note">No game is ready right now{% if waiting_groups %}. The next games are waiting for results{% endif %}.</p>{% endfor %}
   </div>
@@ -99,7 +150,7 @@
     {% for g in recent %}
       <a class="done-row {{ g.pool|pool_tone }}" href="{% url 'm_game' t.slug g.id %}?next={{ request.path|urlencode }}">
         <span class="chip">{{ g.pool.name }}</span>
-        <span class="done-teams"><span class="{{ g|side_class:'H' }}">{{ g.home_label }}</span> <strong class="mono">{{ g.home_score }}–{{ g.away_score }}</strong>{% if g.sets %} <span class="sets">({{ g.sets_label }})</span>{% endif %} <span class="{{ g|side_class:'A' }}">{{ g.away_label }}</span></span>
+        {% if g.is_multi %}<span class="done-teams">{% for s in g.ranked_seats %}<span class="{% if s.position == 1 %}win{% else %}muted{% endif %}">{{ s.position }}. {{ s.label }}</span> {% endfor %}</span>{% else %}<span class="done-teams"><span class="{{ g|side_class:'H' }}">{{ g.home_label }}</span> <strong class="mono">{{ g.home_score }}–{{ g.away_score }}</strong>{% if g.sets %} <span class="sets">({{ g.sets_label }})</span>{% endif %} <span class="{{ g|side_class:'A' }}">{{ g.away_label }}</span></span>{% endif %}
       </a>
     {% empty %}<p class="muted">Nothing yet.</p>{% endfor %}
   </section>

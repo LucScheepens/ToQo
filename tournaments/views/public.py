@@ -36,10 +36,14 @@ def teams(request, slug):
 def team_detail(request, slug, team_id):
     t, is_admin = public_tournament(request, slug)
     team = get_object_or_404(Team, pk=team_id, category__tournament=t)
-    games = [g for g in public_games(t) if team.id in (g.home_team_id, g.away_team_id)]
+    games = [g for g in public_games(t) if team.id in g.team_ids]
     record = {"w": 0, "l": 0, "d": 0}
+    finishes = {}  # multi-player matches: position -> times
     for g in games:
-        if g.has_result:
+        if g.has_result and g.is_multi:
+            position = next(s.position for s in g.seats.all() if s.team_id == team.id)
+            finishes[position] = finishes.get(position, 0) + 1
+        elif g.has_result:
             if g.winner_side == "D":
                 record["d"] += 1
             elif (g.winner_side == "H") == (g.home_team_id == team.id):
@@ -47,7 +51,7 @@ def team_detail(request, slug, team_id):
             else:
                 record["l"] += 1
     return _render(request, t, is_admin, "public/team.html", "teams", team=team, by_day=games_by_day(games),
-                   record=record)
+                   record=record, finishes=sorted(finishes.items()))
 
 
 def schedule(request, slug):
@@ -57,7 +61,7 @@ def schedule(request, slug):
     if f["cat"]:
         games = [g for g in games if str(g.stage.category_id) == f["cat"]]
     if f["team"]:
-        games = [g for g in games if f["team"] in (str(g.home_team_id), str(g.away_team_id))]
+        games = [g for g in games if f["team"] in map(str, g.team_ids)]
     if f["space"]:
         games = [g for g in games if str(g.space_id) == f["space"]]
     from ..models import Space

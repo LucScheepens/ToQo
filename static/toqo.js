@@ -111,6 +111,40 @@
     sync();
   }
 
+  // Multi-player result: tap the players in finishing order.
+  const rankForm = document.querySelector(".rank-form");
+  if (rankForm) {
+    const rows = [...rankForm.querySelectorAll(".rank-list li")];
+    const pos = (li) => li.querySelector(".rank-pos");
+    const mark = () => rows.forEach((li) => li.classList.toggle("placed", !!pos(li).value));
+    rankForm.addEventListener("click", (e) => {
+      const li = e.target.closest(".rank-name")?.closest("li");
+      if (!li) return;
+      if (pos(li).value) {
+        // Undo this player and move everyone behind them up.
+        const was = Number(pos(li).value);
+        pos(li).value = "";
+        rows.forEach((r) => { if (Number(pos(r).value) > was) pos(r).value = Number(pos(r).value) - 1; });
+      } else {
+        const used = rows.map((r) => Number(pos(r).value));
+        let n = 1;
+        while (used.includes(n)) n += 1;
+        pos(li).value = n;
+        // The last player left can only be last.
+        const open = rows.filter((r) => !pos(r).value);
+        if (open.length === 1) {
+          const taken = rows.map((r) => Number(pos(r).value));
+          let rest = 1;
+          while (taken.includes(rest)) rest += 1;
+          pos(open[0]).value = rest;
+        }
+      }
+      mark();
+    });
+    rankForm.addEventListener("input", mark);
+    mark();
+  }
+
   // Queue board (SPEC §11.4): drag a pending game onto a free court, or tap the game and then
   // the court; drag a live game back to the list. Delegated, because live updates replace the markup.
   const moveForm = document.getElementById("queue-move");
@@ -170,6 +204,7 @@
     const activate = (target) => {
       const court = target.closest?.("[data-court]");
       if (court && picked) return submit("start", picked.dataset.game, court.dataset.court);
+      if (target.closest?.("form, a")) return;
       const card = target.closest?.("[data-pending] .qcard[draggable=true]");
       if (!card) return;
       const same = card === picked;
@@ -218,6 +253,7 @@
           document.body.classList.contains("picking")) return;
       const active = document.activeElement;
       if (active && live.contains(active) && /INPUT|SELECT|TEXTAREA/.test(active.tagName)) return;
+      if (live.querySelector("[data-hold]:checked")) return;  // players being picked for a match
       try {
         const res = await fetch(url, { credentials: "same-origin" });
         const data = await res.json();

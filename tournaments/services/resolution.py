@@ -16,9 +16,8 @@ BYE = object()
 
 
 def _describe(g):
-    score = f"{g.home_score}–{g.away_score}" if g.home_score is not None else g.get_status_display()
     return {"id": g.id, "number": g.number, "title": g.title, "stage": g.stage.name,
-            "teams": f"{g.home_label} vs {g.away_label}", "result": score}
+            "teams": g.matchup, "result": g.result_label}
 
 
 def _clear_result(g):
@@ -27,6 +26,10 @@ def _clear_result(g):
     g.sets = []
     g.winner_side = g.forfeit_side = ""
     g.started_at = g.finished_at = None
+    if g.is_multi:
+        for s in g.seats.all():
+            s.position = s.score = None
+            s.save(update_fields=["position", "score"])
 
 
 def _outcome(p, outcome):
@@ -147,6 +150,39 @@ def _resolve_swiss_pool(stage, pool, games):
                 g.save()
 
 
+def resolve_table_knockout(stage):
+    """Seat the slots and the best of each feeding table."""
+    affected = []
+    games = stage_games(stage)
+    by_id = {g.id: g for g in games}
+    for g in games:
+        if g.manual_teams:
+            continue
+        changes = []
+        for s in g.seats.all():
+            team = None
+            if s.entry_id:
+                team = s.entry.team
+            elif s.prev_id:
+                prev = by_id[s.prev_id]
+                if prev.has_result:
+                    team = next((p.team for p in prev.seats.all() if p.position == s.prev_position), None)
+            if s.team_id != (team.id if team else None):
+                changes.append((s, team))
+        if not changes:
+            continue
+        before = _describe(g)
+        for s, team in changes:
+            s.team = team
+            s.save(update_fields=["team"])
+        if g.has_result or g.status == Game.Status.IN_PROGRESS:
+            affected.append(before)
+            _clear_result(g)
+            g.space = None
+            g.save()
+    return affected
+
+
 def game_done(g):
     """Resolved, or a bye whose present side is known (it auto-advances)."""
     if g.is_resolved or (g.home_bye and g.away_bye):
@@ -162,6 +198,8 @@ def stage_complete(stage, games=None):
     games = games if games is not None else stage_games(stage)
     if not games:
         return False
+    if stage.kind == Stage.Kind.TABLES:
+        return bool(stage.closed_at) and all(g.is_resolved for g in games)
     if Entry.objects.filter(pool__stage=stage, team__isnull=True).exists():
         return False
     return all(game_done(g) for g in games)
@@ -173,6 +211,8 @@ def stage_status(stage, games=None):
         return "waiting"
     if stage_complete(stage, games):
         return "transitioned" if stage.advanced_at else "complete"
+    if stage.kind == Stage.Kind.TABLES and games:
+        return "in_progress"
     if any(g.has_result or g.status == Game.Status.IN_PROGRESS for g in games):
         return "in_progress"
     return "not_started"
@@ -187,16 +227,22 @@ def qualifying_map(stage, games=None):
     """[(entry, team_or_None, tie_flag)] for every slot sourced from ``stage`` (SPEC §9)."""
     games = games if games is not None else stage_games(stage)
     rankings, overall = {}, None
+    # People who had left when open tables were closed don't qualify.
+    gone = set((stage.config or {}).get("excluded") or ()) if stage.kind == Stage.Kind.TABLES else set()
+
+    def qualified(ranking):
+        return [(team, tie) for team, tie in ranking if team.id not in gone]
+
     out = []
     for e in downstream_entries(stage).order_by("pool__stage__order", "pool__order", "position"):
         if e.source_pool_id:
             if e.source_pool_id not in rankings:
-                rankings[e.source_pool_id] = pool_ranking(
-                    e.source_pool, [g for g in games if g.pool_id == e.source_pool_id])
+                rankings[e.source_pool_id] = qualified(pool_ranking(
+                    e.source_pool, [g for g in games if g.pool_id == e.source_pool_id]))
             ranking = rankings[e.source_pool_id]
         else:
             if overall is None:
-                overall = stage_overall_ranking(stage, games)
+                overall = qualified(stage_overall_ranking(stage, games))
             ranking = overall
         idx = (e.source_rank or 0) - 1
         team, tie = ranking[idx] if 0 <= idx < len(ranking) else (None, False)
@@ -209,7 +255,9 @@ def recompute_category(category):
     for stage in category.stages.all():
         if stage.kind == Stage.Kind.SWISS:
             resolve_swiss(stage)
-        else:
+        elif stage.kind == Stage.Kind.TKO:
+            affected += resolve_table_knockout(stage)
+        elif stage.kind != Stage.Kind.TABLES:
             affected += resolve_stage(stage)
         if stage.advanced_at:
             games = stage_games(stage)

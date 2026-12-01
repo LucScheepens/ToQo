@@ -24,6 +24,8 @@ def _game(g):
         "home": _team(g.home_team), "away": _team(g.away_team),
         "home_label": g.home_label, "away_label": g.away_label,
         "status": g.status, "home_score": g.home_score, "away_score": g.away_score,
+        "players": [{"team": _team(s.team), "label": s.label, "position": s.position, "score": s.score}
+                    for s in g.ranked_seats] if g.is_multi else None,
         "winner_side": g.winner_side or None, "sets": g.sets, "note": g.note,
         "space": g.space.full_name if g.space else None,
         "start": g.start_at.isoformat() if g.start_at else None, "duration": g.duration,
@@ -92,10 +94,19 @@ def submit_result(request, slug, game_id):
         return JsonResponse({"error": "forbidden"}, status=403)
     try:
         body = json.loads(request.body or "{}")
-        affected = results.submit_result(game, int(body["home_score"]), int(body["away_score"]),
-                                         body.get("winner_side") or None, user=request.user,
-                                         confirm=bool(body.get("confirm")))
+        if game.is_multi:
+            seat = {s.team_id: s.id for s in game.seats.all()}
+            outcome = {seat[int(p["team"])]: (p.get("position") and int(p["position"]),
+                                              None if p.get("score") is None else int(p["score"]))
+                       for p in body["players"]}
+            affected = results.submit_positions(game, outcome, user=request.user, confirm=bool(body.get("confirm")))
+        else:
+            affected = results.submit_result(game, int(body["home_score"]), int(body["away_score"]),
+                                             body.get("winner_side") or None, user=request.user,
+                                             confirm=bool(body.get("confirm")))
     except (KeyError, ValueError, TypeError):
+        if game.is_multi:
+            return JsonResponse({"error": "players must list team, position and optionally score"}, status=400)
         return JsonResponse({"error": "home_score and away_score are required integers"}, status=400)
     except ServiceError as exc:
         return JsonResponse({"error": str(exc)}, status=400)

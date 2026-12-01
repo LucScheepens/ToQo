@@ -22,7 +22,7 @@
         {% if b.kind == 'venues' %}
           {% for v in venues %}<p><strong>{{ v.name }}</strong>{% if v.address %}<br><span class="muted">{{ v.address }}</span>{% endif %}<br><span class="small muted">{% for s in v.spaces.all %}{{ s.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</span></p>{% endfor %}
         {% elif b.kind == 'categories' %}
-          <ul>{% for cv in cats %}<li><strong>{{ cv.category.name }}</strong> — {{ cv.category.teams.count }} teams{% if cv.category.format_kind %}, {{ cv.category.get_format_kind_display|lower }}{% endif %}</li>{% endfor %}</ul>
+          <ul>{% for cv in cats %}<li><strong>{{ cv.category.name }}</strong> — {{ cv.category.teams.count }} {{ t.team_noun|lower }}s{% if cv.category.format_kind %}, {{ cv.category.get_format_kind_display|lower }}{% endif %}</li>{% endfor %}</ul>
         {% endif %}
         {% if b.data %}
           <div class="{% if b.kind == 'sponsors' %}sponsors{% endif %}">
@@ -38,7 +38,7 @@
     <div class="panel">
       <h2>At a glance</h2>
       <dl class="kv">
-        <dt>Teams</dt><dd>{{ team_count }}</dd>
+        <dt>{{ t.team_noun }}s</dt><dd>{{ team_count }}</dd>
         <dt>Categories</dt><dd>{{ cats|length }}</dd>
         <dt>Games</dt><dd>{{ done }} / {{ total }} played</dd>
       </dl>

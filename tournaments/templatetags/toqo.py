@@ -9,7 +9,7 @@ STATUS_CLASS = {
     "waiting": "muted", "not_started": "muted", "complete": "ok", "transitioned": "ok",
 }
 STATUS_LABEL = {
-    "waiting": "Waiting for teams", "not_started": "Not started", "in_progress": "In progress",
+    "waiting": "Waiting", "not_started": "Not started", "in_progress": "In progress",
     "complete": "Complete", "transitioned": "Advanced", "draft": "Draft", "published": "Published",
     "completed": "Completed", "scheduled": "Scheduled", "forfeit": "Forfeit", "cancelled": "Cancelled",
 }

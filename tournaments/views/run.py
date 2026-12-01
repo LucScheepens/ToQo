@@ -11,7 +11,7 @@ from django.utils.http import urlencode
 from ..forms import ScheduleSettingsForm, TimeWindowForm
 from ..models import Game, Membership, Space, Stage, Team, TimeWindow, Tournament
 from ..presenters import category_view, games_by_day
-from ..services import results, scheduling, structure, transitions
+from ..services import results, scheduling, structure, tables, transitions
 from ..services.access import manage
 from ..services.common import ServiceError, touch
 from ..services.resolution import stage_status
@@ -102,7 +102,7 @@ def schedule(request, t):
     if f["cat"]:
         listed = [g for g in listed if str(g.stage.category_id) == f["cat"]]
     if f["team"]:
-        listed = [g for g in listed if f["team"] in (str(g.home_team_id), str(g.away_team_id))]
+        listed = [g for g in listed if f["team"] in map(str, g.team_ids)]
     if f["space"]:
         listed = [g for g in listed if str(g.space_id) == f["space"]]
     if f["status"] == "open":
@@ -141,6 +141,14 @@ def _scores(values):
     return out
 
 
+def _positions(request, game):
+    """Posted finishing order of a multi-player match: {seat id: (position, score)}."""
+    out = {}
+    for s in game.seats.all():
+        out[s.id] = tuple(_scores([request.POST.get(f"pos_{s.id}"), request.POST.get(f"score_{s.id}")]))
+    return out
+
+
 @manage(SCOREKEEPER)
 def game_detail(request, t, game_id):
     game = get_object_or_404(Game.objects.select_related("stage", "stage__category", "pool", "space",
@@ -160,7 +168,10 @@ def game_detail(request, t, game_id):
         try:
             if action in admin_only and not is_admin:
                 raise ServiceError("Only admins can do that.")
-            if action == "result":
+            if action == "result" and game.is_multi:
+                affected = results.submit_positions(game, _positions(request, game), user=request.user,
+                                                    confirm=confirm)
+            elif action == "result":
                 games = list(zip(_scores(request.POST.getlist("home_score")),
                                  _scores(request.POST.getlist("away_score"))))
                 affected = results.submit_games(game, games, request.POST.get("winner_side") or None,
@@ -179,6 +190,14 @@ def game_detail(request, t, game_id):
                 affected = []
             elif action == "teams":
                 cat = game.stage.category
+                if game.is_multi:
+                    ids = [request.POST.get(f"player_{s.id}") for s in game.seats.all()]
+                    by_id = {str(x.id): x for x in cat.teams.all()}
+                    if any(i not in by_id for i in ids):
+                        raise ServiceError("Pick a player for every seat.")
+                    results.change_seats(game, [by_id[i] for i in ids], user=request.user)
+                    messages.success(request, "Players changed.")
+                    return redirect(nxt)
                 home = get_object_or_404(Team, pk=request.POST.get("home"), category=cat)
                 away = get_object_or_404(Team, pk=request.POST.get("away"), category=cat)
                 results.change_teams(game, home, away, user=request.user)
@@ -215,9 +234,16 @@ def game_detail(request, t, game_id):
                 affected=affected, pending=pending_action, next=nxt,
                 spaces=Space.objects.filter(venue__tournament=t).select_related("venue"),
                 cat_teams=game.stage.category.teams.all(),
-                is_elim=game.stage.kind in (Stage.Kind.SE, Stage.Kind.DE),
+                is_elim=game.stage.is_bracket, seats=_seat_rows(request, game) if game.is_multi else [],
                 conflicts=scheduling.find_conflicts(t).get(game.id, [])
                 if t.schedule_mode == Tournament.ScheduleMode.TIMED else [])
+
+
+def _seat_rows(request, game):
+    """(seat, position, score) for the result form, keeping what was just posted."""
+    posted = request.method == "POST" and request.POST.get("action") == "result"
+    return [(s, request.POST.get(f"pos_{s.id}") if posted else s.position,
+             request.POST.get(f"score_{s.id}") if posted else s.score) for s in game.seats.select_related("team")]
 
 
 @manage(SCOREKEEPER)
@@ -292,13 +318,37 @@ def advance_review(request, t, stage_id):
         if tie and who:
             ties.append(seed)
     first_round = Game.objects.filter(pool_id__in=list(flights), round=1).exclude(bracket__in=["L", "F", "P"])
-    for g in first_round.order_by("pool__order", "index"):
+    for g in first_round.order_by("pool__order", "index").prefetch_related("seats"):
+        if g.is_multi:
+            flights[g.pool_id]["matches"].append([by_entry.get(s.entry_id) for s in g.seats.all()])
+            continue
         if g.home_entry_id or g.away_entry_id:
             flights[g.pool_id]["matches"].append((by_entry.get(g.home_entry_id), by_entry.get(g.away_entry_id)))
     can = transitions.can_advance(stage)
     return page(request, t, "manage/advance.html", "standings", stage=stage, flights=list(flights.values()),
                 ties=ties, manual=manual, can=can, status=stage_status(stage, games),
                 next_stage=stage.category.stages.filter(order__gt=stage.order).first())
+
+
+def _tables_stage(request, t):
+    return get_object_or_404(Stage, pk=request.POST.get("stage"), category__tournament=t, kind=Stage.Kind.TABLES)
+
+
+def _add_person(request, t):
+    """Walk-in from the queue board; someone already in the list is marked as here."""
+    stage = _tables_stage(request, t)
+    name = " ".join(request.POST.get("name", "").split())[:80]
+    if not name:
+        raise ServiceError("Enter a name.")
+    known = stage.category.teams.filter(name__iexact=name).first()
+    if known:
+        tables.set_present(known, True)
+        messages.info(request, f"{known.name} was already in the list and is marked as here.")
+        return
+    structure.bulk_add_teams(stage.category, name)
+    structure.teams_changed(stage.category)
+    touch(t)
+    messages.success(request, f"{name} added.")
 
 
 @manage(SCOREKEEPER)
@@ -308,11 +358,40 @@ def queue(request, t):
         try:
             if action == "start_next":
                 space = get_object_or_404(Space, pk=request.POST.get("space"), venue__tournament=t)
-                if not scheduling.start_next(t, space):
+                if not scheduling.start_next(t, space, force=True):
                     messages.info(request, "No game is ready to start.")
             elif action == "fill_all":
-                for space in Space.objects.filter(venue__tournament=t):
-                    scheduling.start_next(t, space)
+                if not scheduling.fill_free(t, force=True):
+                    messages.info(request, "No game is ready to start.")
+            elif action == "present":
+                team = get_object_or_404(Team, pk=request.POST.get("team"), category__tournament=t)
+                tables.set_present(team, request.POST.get("on") == "1")
+            elif action == "add_person":
+                _add_person(request, t)
+            elif action == "make_match":
+                stage = _tables_stage(request, t)
+                picked = list(Team.objects.filter(category=stage.category, pk__in=request.POST.getlist("player")))
+                game = tables.make_match(stage, picked, request.user)
+                messages.success(request, f"Match #{game.number} is ready: put it on a {t.space_noun.lower()}.")
+            elif action == "discard":
+                game = get_object_or_404(Game, pk=request.POST.get("game"), stage__category__tournament=t,
+                                         stage__kind=Stage.Kind.TABLES)
+                if game.has_result:
+                    raise ServiceError("This match already has a result.")
+                results.cancel(game, user=request.user)
+            elif action in ("close_tables", "reopen_tables"):
+                if request.role not in ADMIN_ROLES:
+                    raise ServiceError("Only admins can do that.")
+                stage = _tables_stage(request, t)
+                if action == "close_tables":
+                    raw = request.POST.get("finalists", "")
+                    tables.close(stage, int(raw) if raw.isdigit() else None, request.user)
+                    messages.success(request, f"{stage.name} closed.")
+                else:
+                    affected = tables.reopen(stage, request.user)
+                    if affected:
+                        raise ServiceError("The next stage already has results. Clear them first: " +
+                                           ", ".join(f"#{a['number']}" for a in affected))
             elif action == "start":
                 game = get_object_or_404(Game, pk=request.POST.get("game"), stage__category__tournament=t)
                 space = get_object_or_404(Space, pk=request.POST.get("space"), venue__tournament=t)
@@ -350,9 +429,13 @@ def queue(request, t):
         entry = legend.setdefault(g.pool_id, {"pool": g.pool, "ready": 0})
         entry["ready"] += g in ready
     free = sum(1 for g in spaces.values() if g is None)
+    boards = [tables.board(s) for s in tables.open_stages(t)]
+    closed = [s for s in Stage.objects.filter(category__tournament=t, kind=Stage.Kind.TABLES,
+                                              closed_at__isnull=False) if not s.advanced_at]
     advanceable = [s for s in Stage.objects.filter(category__tournament=t, advanced_at__isnull=True)
                    if transitions.can_advance(s)]
     return page(request, t, "manage/queue.html", "queue", spaces=list(spaces.items()), ready=ready,
                 waiting_groups=list(waiting_groups.values()), recent=recent[:6], live=t.is_live,
                 legend=list(legend.values()), free=free, advanceable=advanceable,
+                boards=boards, can_draw=any(b["can_draw"] for b in boards), closed=closed,
                 is_admin=request.role in ADMIN_ROLES)

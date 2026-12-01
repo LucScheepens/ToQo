@@ -7,8 +7,9 @@ from django.utils import timezone
 
 from engine.scheduler import SGame, Window, schedule
 
-from ..models import Game, Space, Tournament
-from .common import ServiceError, log, touch
+from ..models import Game, GameSeat, Space, Stage, Tournament
+from . import tables
+from .common import SEATS, ServiceError, log, touch
 from .structure import renumber
 
 
@@ -17,11 +18,12 @@ def tournament_games(tournament):
         "stage", "stage__category", "pool", "space", "space__venue", "home_team", "away_team",
         "home_entry", "away_entry", "home_prev", "away_prev",
         "home_entry__team", "away_entry__team", "home_entry__source_pool", "away_entry__source_pool",
-        "home_entry__source_stage", "away_entry__source_stage"))
+        "home_entry__source_stage", "away_entry__source_stage").prefetch_related(*SEATS))
 
 
 def is_playable(g):
-    return not g.is_bye and g.status != Game.Status.CANCELLED
+    """Can have a planned time (open tables are drawn during play)."""
+    return g.stage.kind != Stage.Kind.TABLES and not g.is_bye and g.status != Game.Status.CANCELLED
 
 
 def _dependencies(games):
@@ -33,6 +35,13 @@ def _dependencies(games):
         if not g.bracket:
             by_round[(g.pool_id, g.round)].append(g.id)
     gf1 = {g.stage_id: g.id for g in games if g.bracket == "F" and g.round == 1}
+
+    def from_entry(d, entry):
+        if entry.source_pool_id:
+            d.update(by_pool[entry.source_pool_id])
+        elif entry.source_stage_id:
+            d.update(by_stage[entry.source_stage_id])
+
     deps = {}
     for g in games:
         d = set()
@@ -42,10 +51,13 @@ def _dependencies(games):
                 d.add(prev)
             entry = getattr(g, f"{side}_entry")
             if entry is not None:
-                if entry.source_pool_id:
-                    d.update(by_pool[entry.source_pool_id])
-                elif entry.source_stage_id:
-                    d.update(by_stage[entry.source_stage_id])
+                from_entry(d, entry)
+        if g.is_multi:
+            for s in g.seats.all():
+                if s.prev_id:
+                    d.add(s.prev_id)
+                if s.entry_id:
+                    from_entry(d, s.entry)
         if g.stage.kind == "swiss" and g.round > 1:
             d.update(by_round[(g.pool_id, g.round - 1)])
         if g.if_necessary and g.stage_id in gf1:
@@ -64,6 +76,12 @@ def _team_keys(g):
             keys.add(("t", team_id))
         elif entry_id:
             keys.add(("e", entry_id))
+    if g.is_multi:
+        for s in g.seats.all():
+            if s.team_id:
+                keys.add(("t", s.team_id))
+            elif s.entry_id:
+                keys.add(("e", s.entry_id))
     return keys
 
 
@@ -110,6 +128,8 @@ def generate(tournament, keep_existing=True, user=None):
                       tournament.min_rest_minutes)
     with transaction.atomic():
         for g in games:
+            if g.stage.kind == Stage.Kind.TABLES:
+                continue
             if g.id in result.assignments:
                 space_id, start = result.assignments[g.id]
                 g.space_id, g.start_at = space_id, start
@@ -179,6 +199,8 @@ def find_conflicts(tournament, games=None):
         for side in ("home", "away"):
             if getattr(g, f"{side}_team_id"):
                 names[("t", getattr(g, f"{side}_team_id"))] = getattr(g, f"{side}_team").name
+        if g.is_multi:
+            names.update({("t", s.team_id): s.team.name for s in g.seats.all() if s.team_id})
     for key, lst in by_team.items():
         lst.sort(key=lambda g: g.start_at)
         name = names.get(key, "A slot")
@@ -211,7 +233,9 @@ def _busy_teams(tournament):
     busy = set()
     for g in Game.objects.filter(stage__category__tournament=tournament, status=Game.Status.IN_PROGRESS):
         busy.update([g.home_team_id, g.away_team_id])
-    return busy
+    busy.update(GameSeat.objects.filter(game__stage__category__tournament=tournament,
+                                        game__status=Game.Status.IN_PROGRESS).values_list("team_id", flat=True))
+    return busy - {None}
 
 
 def ready_games(tournament):
@@ -225,7 +249,7 @@ def ready_games(tournament):
             gf1 = gf1_done.get(g.stage_id)
             if not gf1 or not gf1.has_result or gf1.winner_side != "A":
                 continue
-        if g.home_team_id in busy or g.away_team_id in busy:
+        if g.team_ids & busy:
             continue
         out.append(g)
     return out
@@ -237,8 +261,8 @@ def start_game(game, space):
         raise ServiceError(f"{space.name} is busy.")
     if game.status != Game.Status.SCHEDULED or not game.teams_known:
         raise ServiceError("This game can't start yet.")
-    if {game.home_team_id, game.away_team_id} & _busy_teams(t):
-        raise ServiceError("One of these players is still on another court.")
+    if game.team_ids & _busy_teams(t):
+        raise ServiceError(f"One of these players is still on another {t.space_noun.lower()}.")
     game.status = Game.Status.IN_PROGRESS
     game.space = space
     game.started_at = timezone.now()
@@ -246,17 +270,37 @@ def start_game(game, space):
     touch(t)
 
 
-def start_next(tournament, space):
+def free_spaces(tournament):
+    busy = Game.objects.filter(stage__category__tournament=tournament, status=Game.Status.IN_PROGRESS,
+                               space__isnull=False).values_list("space_id", flat=True)
+    return list(Space.objects.filter(venue__tournament=tournament).exclude(id__in=list(busy)))
+
+
+def fill_free(tournament, force=False):
+    """Start a game on every free space; returns the started games."""
+    started = []
+    for space in free_spaces(tournament):
+        g = start_next(tournament, space, force=force)
+        if g:
+            started.append(g)
+    return started
+
+
+@transaction.atomic
+def start_next(tournament, space, force=False):
+    """Start the next ready game, or draw one from open tables. ``force`` also draws people who
+    just played each other instead of waiting for another table to finish."""
     if tournament.status in (Tournament.Status.DRAFT, Tournament.Status.COMPLETED):
         return None
     if Game.objects.filter(stage__category__tournament=tournament, space=space,
                            status=Game.Status.IN_PROGRESS).exists():
         return None
     ready = ready_games(tournament)
-    if not ready:
+    game = ready[0] if ready else tables.draw_any(tournament, len(free_spaces(tournament)), force)
+    if game is None:
         return None
-    start_game(ready[0], space)
-    return ready[0]
+    start_game(game, space)
+    return game
 
 
 def stop_game(game):

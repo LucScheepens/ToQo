@@ -24,7 +24,7 @@
       {% if show_games %}
       <details class="small" style="margin-top:.5rem"><summary>Games</summary>
         {% for rnd, games in p.rounds %}
-          <h4 class="muted">{% if stage.kind == 'swiss' %}Swiss round{% else %}Round{% endif %} {{ rnd }}</h4>
+          {% if stage.kind != 'tables' %}<h4 class="muted">{% if stage.kind == 'swiss' %}Swiss round{% else %}Round{% endif %} {{ rnd }}</h4>{% endif %}
           <div class="game-list">{% for g in games %}{% if not g.is_bye %}{% include "partials/game_row.html" %}{% endif %}{% endfor %}</div>
         {% endfor %}
       </details>

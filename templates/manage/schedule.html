@@ -67,8 +67,9 @@
               {% for g in c.games %}
                 <div class="card {% if g.is_resolved %}done{% endif %} {% if conflicts|get:g.id %}conflict{% endif %}" draggable="true" data-game="{{ g.id }}" title="{% for m in conflicts|get:g.id %}{{ m }}&#10;{% endfor %}">
                   <div class="c-head"><a href="{% url 'm_game' t.slug g.id %}?next={{ request.get_full_path|urlencode }}">#{{ g.number }}</a><span>{{ g.code }}</span></div>
+                  {% if g.is_multi %}<div class="c-teams">{{ g.matchup }}</div>{% else %}
                   <div class="c-teams">{{ g.home_label }}{% if g.home_score is not None %} {{ g.home_score }}{% endif %}</div>
-                  <div class="c-teams">{{ g.away_label }}{% if g.away_score is not None %} {{ g.away_score }}{% endif %}</div>
+                  <div class="c-teams">{{ g.away_label }}{% if g.away_score is not None %} {{ g.away_score }}{% endif %}</div>{% endif %}
                   <div class="c-stage">{{ g.stage.category.name }} · {{ g.stage.name }}</div>
                 </div>
               {% endfor %}
@@ -84,7 +85,7 @@
     {% for g in tray %}
       <div class="card" draggable="true" data-game="{{ g.id }}">
         <div class="c-head"><a href="{% url 'm_game' t.slug g.id %}">#{{ g.number }}</a><span>{{ g.code }}</span></div>
-        <div class="c-teams">{{ g.home_label }}</div><div class="c-teams">{{ g.away_label }}</div>
+        {% if g.is_multi %}<div class="c-teams">{{ g.matchup }}</div>{% else %}<div class="c-teams">{{ g.home_label }}</div><div class="c-teams">{{ g.away_label }}</div>{% endif %}
         <div class="c-stage">{{ g.stage.category.name }} · {{ g.stage.name }}</div>
       </div>
     {% empty %}<span class="muted small">All games are placed.</span>{% endfor %}
@@ -95,13 +96,13 @@
   <form method="get" class="filters">
     <input type="hidden" name="view" value="list">
     {% if cats|length > 1 %}<select name="cat" onchange="this.form.submit()"><option value="">All categories</option>{% for c in cats %}<option value="{{ c.id }}" {% if f.cat == c.id|stringformat:'s' %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select>{% endif %}
-    <select name="team" onchange="this.form.submit()"><option value="">All teams</option>{% for x in all_teams %}<option value="{{ x.id }}" {% if f.team == x.id|stringformat:'s' %}selected{% endif %}>{{ x.name }}</option>{% endfor %}</select>
+    <select name="team" onchange="this.form.submit()"><option value="">All {{ t.team_noun|lower }}s</option>{% for x in all_teams %}<option value="{{ x.id }}" {% if f.team == x.id|stringformat:'s' %}selected{% endif %}>{{ x.name }}</option>{% endfor %}</select>
     <select name="space" onchange="this.form.submit()"><option value="">All {{ t.space_noun|lower }}s</option>{% for s in spaces %}<option value="{{ s.id }}" {% if f.space == s.id|stringformat:'s' %}selected{% endif %}>{{ s.full_name }}</option>{% endfor %}</select>
     <select name="status" onchange="this.form.submit()"><option value="">All games</option><option value="open" {% if f.status == 'open' %}selected{% endif %}>Needs result</option><option value="done" {% if f.status == 'done' %}selected{% endif %}>Finished</option></select>
     {% if conflicts %}<label class="small"><input type="checkbox" name="conflicts" value="1" {% if f.conflicts %}checked{% endif %} onchange="this.form.submit()"> Conflicts only</label>{% endif %}
   </form>
   {% for d, games in by_day.items %}
-    <h2>{% if d %}{{ d|date:"l, F j" }}{% else %}Not scheduled{% endif %}</h2>
+    <h2>{% if d %}{{ d|date:"l, F j" }}{% elif t.schedule_mode == 'queue' %}Matches{% else %}Not scheduled{% endif %}</h2>
     <div class="game-list">{% for g in games %}{% include "partials/game_row.html" with manage=True %}{% endfor %}</div>
   {% empty %}
     <div class="panel empty">No games match. {% if is_admin %}Set up a <a href="{% url 'm_format' t.slug %}">format</a> to create games.{% endif %}</div>

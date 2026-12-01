@@ -33,11 +33,26 @@
     {% if game.is_bye %}
       <p class="muted">This is a bye — the team advances automatically.</p>
     {% elif not game.teams_known %}
-      <p class="muted">Waiting for teams: {{ game.home_label }} vs {{ game.away_label }}.</p>
+      <p class="muted">Waiting for {{ t.team_noun|lower }}s: {{ game.matchup }}.</p>
     {% elif game.if_necessary and game.status == 'cancelled' %}
       <p class="muted">Not necessary — the winners-bracket champion won the grand final.</p>
     {% elif t.status == 'draft' %}
       <p class="callout info">Publish the tournament to start entering results. <a href="{% url 'm_review' t.slug %}">Review &amp; publish →</a></p>
+    {% elif game.is_multi %}
+      <form method="post" class="rank-form">{% csrf_token %}<input type="hidden" name="action" value="result"><input type="hidden" name="next" value="{{ next }}">
+        <p class="muted small rank-hint">Tap the players in finishing order, winner first. Tap again to undo.</p>
+        <ol class="rank-list">
+          {% for s, position, score in seats %}
+            <li>
+              <input class="rank-pos" type="number" name="pos_{{ s.id }}" min="1" max="{{ seats|length }}" inputmode="numeric" value="{{ position|default_if_none:'' }}" aria-label="Position of {{ s.label }}">
+              <button type="button" class="rank-name">{{ s.label }}</button>
+              <input class="rank-score" type="number" name="score_{{ s.id }}" min="0" inputmode="numeric" placeholder="score" value="{{ score|default_if_none:'' }}" aria-label="Game score of {{ s.label }}">
+            </li>
+          {% endfor %}
+        </ol>
+        <p class="muted small">Game scores are optional and break ties in the standings. With a score for everyone you can leave the order empty.</p>
+        <button class="btn" type="submit">{% if game.has_result %}Update result{% else %}Submit result{% endif %}</button>
+      </form>
     {% else %}
       <form method="post" class="score-form">{% csrf_token %}<input type="hidden" name="action" value="result"><input type="hidden" name="next" value="{{ next }}">
         <table class="score-table">
@@ -69,19 +84,29 @@
 <div>
   <div class="panel">
     <h2>Game options</h2>
-    {% if game.teams_known and not game.is_bye and t.status != 'draft' %}
+    {% if game.teams_known and not game.is_bye and not game.is_multi and t.status != 'draft' %}
       <form method="post" class="btn-row">{% csrf_token %}<input type="hidden" name="action" value="forfeit"><input type="hidden" name="next" value="{{ next }}">
         <select name="side"><option value="H">{{ game.home_team.name }} forfeits</option><option value="A">{{ game.away_team.name }} forfeits</option></select>
         <button class="btn btn-ghost btn-sm">Record forfeit</button></form>
     {% endif %}
     {% if is_admin and not is_elim and game.status != 'cancelled' %}
-      <form method="post" data-confirm="Cancel this game? Neither team gets points.">{% csrf_token %}<input type="hidden" name="action" value="cancel"><input type="hidden" name="next" value="{{ next }}"><button class="btn btn-ghost btn-sm">Cancel game</button></form>
+      <form method="post" data-confirm="{% if game.is_multi %}Discard this match{% if game.has_result %} and its result{% endif %}?{% else %}Cancel this game? Neither team gets points.{% endif %}">{% csrf_token %}<input type="hidden" name="action" value="cancel"><input type="hidden" name="next" value="{{ next }}"><button class="btn btn-ghost btn-sm">{% if game.is_multi %}Discard match{% else %}Cancel game{% endif %}</button></form>
     {% endif %}
     {% if game.is_resolved and not game.if_necessary %}
       <form method="post" data-confirm="Clear the result of this game?" style="margin-top:.4rem">{% csrf_token %}<input type="hidden" name="action" value="clear"><input type="hidden" name="next" value="{{ next }}"><button class="btn btn-ghost btn-sm btn-danger">Clear result</button></form>
     {% endif %}
     {% if is_admin %}
       <hr>
+      {% if game.is_multi %}
+      {% if not game.has_result %}
+      <details><summary class="small">Change players</summary>
+        <form method="post" style="margin-top:.4rem">{% csrf_token %}<input type="hidden" name="action" value="teams"><input type="hidden" name="next" value="{{ next }}">
+          {% for s, position, score in seats %}<div class="field"><select name="player_{{ s.id }}" aria-label="Seat {{ s.seat }}"><option value="">—</option>{% for x in cat_teams %}<option value="{{ x.id }}" {% if x.id == s.team_id %}selected{% endif %}>{{ x.name }}</option>{% endfor %}</select></div>{% endfor %}
+          <button class="btn btn-sm btn-ghost">Set players</button></form>
+        {% if game.manual_teams and is_elim %}<form method="post" style="margin-top:.4rem">{% csrf_token %}<input type="hidden" name="action" value="restore"><input type="hidden" name="next" value="{{ next }}"><button class="linklike small">Restore automatic players</button></form>{% endif %}
+      </details>
+      {% endif %}
+      {% else %}
       <form method="post">{% csrf_token %}<input type="hidden" name="action" value="swap"><input type="hidden" name="next" value="{{ next }}"><button class="btn btn-ghost btn-sm">⇄ Change home team</button></form>
       {% if not game.has_result %}
       <details style="margin-top:.6rem"><summary class="small">Change teams</summary>
@@ -93,7 +118,8 @@
         {% if game.manual_teams %}<form method="post" style="margin-top:.4rem">{% csrf_token %}<input type="hidden" name="action" value="restore"><input type="hidden" name="next" value="{{ next }}"><button class="linklike small">Restore automatic teams</button></form>{% endif %}
       </details>
       {% endif %}
-      {% if t.schedule_mode == 'timed' %}
+      {% endif %}
+      {% if t.schedule_mode == 'timed' and game.stage.kind != 'tables' %}
       <hr>
       <h3>Time &amp; {{ t.space_noun|lower }}</h3>
       <form method="post">{% csrf_token %}<input type="hidden" name="action" value="move"><input type="hidden" name="next" value="{{ next }}">

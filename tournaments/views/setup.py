@@ -11,18 +11,20 @@ from django.urls import reverse
 from django.utils import timezone
 
 from engine.standings import TIEBREAKERS
+from engine.tables import TABLE_TIEBREAKERS
 
 from ..forms import (AddStageForm, BulkTeamsForm, CategoryForm, FormatForm, HomeBlockForm, InviteForm, SignupForm,
                      SpaceForm, StageForm, TeamForm, TournamentCreateForm, TournamentSettingsForm, VenueForm)
-from ..models import (Activity, Category, Entry, Game, HomeBlock, Invitation, Membership, Pool, Space, Stage, Team,
+from ..models import (PLAYER_SPORTS, Activity, Category, Entry, Game, GameSeat, HomeBlock, Invitation, Membership, Pool, Space, Stage, Team,
                       Tournament, Venue)
 from ..presenters import category_view
-from ..services import publishing, structure, transitions
+from ..services import publishing, structure, tables, transitions
 from ..services.access import manage
-from ..services.common import ServiceError, log, touch
+from ..services.common import SEATS, ServiceError, log, touch
 from ..services.resolution import recompute_category, stage_status
 from ..services.scheduling import find_conflicts, tournament_games
 from ..services.standings import tiebreakers_for
+from ..services.tables import set_present
 from .base import error, page
 
 OWNER = Membership.Role.OWNER
@@ -86,7 +88,9 @@ def tournament_new(request):
             t.owner = request.user
             t.slug = form.unique_slug()
             t.save()
-            structure.create_default_category(t)
+            cat = structure.create_default_category(t)
+            if t.sport in PLAYER_SPORTS:
+                structure.apply_format(cat, "tables")
             HomeBlock.objects.create(tournament=t, kind="text", title="Welcome",
                                      body=f"Welcome to {t.name}! Check the schedule and standings here "
                                           "throughout the event.", order=0)
@@ -116,6 +120,11 @@ def dashboard(request, t):
                                         "the next stage",
                                 "url": reverse("m_advance", args=[t.slug, sv["stage"].id]),
                                 "primary": True})
+    for stage in tables.open_stages(t):
+        if tables.board(stage)["all_done"]:
+            actions.append({"text": f"{stage.category.name}: everyone has played {tables.target(stage)} matches — "
+                                    f"close {stage.name}",
+                            "url": reverse("m_queue", args=[t.slug]), "primary": True})
     conflicts = find_conflicts(t, games) if t.schedule_mode == Tournament.ScheduleMode.TIMED else {}
     if conflicts:
         actions.append({"text": f"{len(conflicts)} game(s) have schedule conflicts",
@@ -207,7 +216,8 @@ def categories(request, t):
 
 def _team_change(request, cat, fn):
     """Apply a team-list change, regenerating the format (SPEC §5)."""
-    if cat.stages.exists() and structure.category_has_results(cat) and not request.POST.get("confirm"):
+    open_tables = structure.tables_stage(cat)
+    if not open_tables and cat.stages.exists() and structure.category_has_results(cat) and not request.POST.get("confirm"):
         messages.error(request, f"{cat.name} already has results. Changing teams regenerates its games and "
                                 "deletes those results — tick the confirmation box to continue.")
         return False
@@ -216,6 +226,7 @@ def _team_change(request, cat, fn):
             fn()
             if cat.stages.exists() or cat.format_kind:
                 structure.teams_changed(cat)
+            if not open_tables and (cat.stages.exists() or cat.format_kind):
                 messages.info(request, f"{cat.name}: format regenerated — its games need to be scheduled again."
                               if cat.format_kind != "custom" else
                               f"{cat.name}: place new teams on the stage page.")
@@ -238,7 +249,8 @@ def teams(request, t):
             form = TeamForm(request.POST)
             if form.is_valid():
                 if cat.teams.filter(name=form.cleaned_data["name"]).exists():
-                    form.add_error("name", "A team with this name already exists in this category.")
+                    form.add_error("name", f"A {t.team_noun.lower()} with this name already exists "
+                                           "in this category.")
                 else:
                     def fn():
                         team = form.save(commit=False)
@@ -253,12 +265,22 @@ def teams(request, t):
                 created = []
                 if _team_change(request, cat, lambda: created.append(
                         structure.bulk_add_teams(cat, bulk.cleaned_data["names"], bulk.cleaned_data["group"]))):
-                    messages.success(request, f"Added {created[0]} team(s).")
+                    messages.success(request, f"Added {created[0]} {t.team_noun.lower()}(s).")
                     return redirect(url)
         elif action == "delete":
             team = get_object_or_404(Team, pk=request.POST.get("id"), category=cat)
-            if _team_change(request, cat, team.delete):
+            if structure.tables_stage(cat) and GameSeat.objects.filter(team=team).exists():
+                messages.error(request, f"{team.name} already has matches. Mark them as away instead.")
+            elif _team_change(request, cat, team.delete):
                 messages.success(request, f"Removed {team.name}.")
+            return redirect(url)
+        elif action == "present":
+            for team in cat.teams.filter(pk=request.POST.get("id")):
+                set_present(team, request.POST.get("on") == "1")
+            return redirect(url)
+        elif action == "present_all":
+            for team in cat.teams.all():
+                set_present(team, request.POST.get("on") == "1")
             return redirect(url)
         elif action == "seeds":
             def fn():
@@ -276,7 +298,8 @@ def teams(request, t):
     return page(request, t, "manage/teams.html", "teams", cats=cats, cat=cat, form=form, bulk=bulk,
                 team_list=team_list, has_results=cat and structure.category_has_results(cat),
                 show_group=cat and (cat.format_kind == "swiss_tiers" or cat.teams.filter(group__isnull=False).exists()),
-                groups=Team.GROUPS)
+                groups=Team.GROUPS, tables=structure.tables_stage(cat) if cat else None,
+                here=sum(1 for x in team_list if x.present))
 
 
 @manage()
@@ -356,7 +379,9 @@ def stage_detail(request, t, stage_id):
     cat = stage.category
     url = reverse("m_stage", args=[t.slug, stage.id])
     cfg = stage.config or {}
+    tb_choices = TABLE_TIEBREAKERS if stage.kind == Stage.Kind.TABLES else TIEBREAKERS
     form = StageForm(request.POST or None, initial={
+        "points": ", ".join(str(x) for x in cfg.get("points") or []), "matches": cfg.get("matches"),
         "name": stage.name, "game_minutes": stage.game_minutes, "cycles": cfg.get("cycles", 1),
         "games_per_team": cfg.get("games_per_team"), "placement": cfg.get("placement", "none"),
         "grand_final_reset": cfg.get("grand_final_reset", True), "rounds": cfg.get("rounds", 3),
@@ -377,11 +402,13 @@ def stage_detail(request, t, stage_id):
                 elif stage.kind == "swiss":
                     new_cfg.update(first_round=d["first_round"] or "seeded")
                     rounds = d["rounds"] or cfg.get("rounds") or 3
+                elif stage.kind == "tables":
+                    new_cfg.update(points=structure.parse_points(d["points"]), matches=d["matches"])
                 tbs = [request.POST.get(f"tb{i}") for i in range(6)]
-                stage.tiebreakers = [x for i, x in enumerate(tbs) if x in TIEBREAKERS and x not in tbs[:i]]
+                stage.tiebreakers = [x for i, x in enumerate(tbs) if x in tb_choices and x not in tbs[:i]]
                 stage.name = d["name"]
                 stage.game_minutes = d["game_minutes"]
-                structural = new_cfg != cfg
+                structural = new_cfg != cfg and stage.kind != "tables"
                 if structural and structure.category_has_results(cat) and stage.games.filter(
                         status__in=[Game.Status.COMPLETED, Game.Status.FORFEIT]).exists() \
                         and not request.POST.get("confirm"):
@@ -389,16 +416,18 @@ def stage_detail(request, t, stage_id):
                                        "Tick the confirmation box.")
                 if structural and stage.kind == "swiss":
                     new_cfg["rounds"] = rounds
-                stage.config = new_cfg
-                stage.save()
-                stage.games.update(duration=stage.duration)
-                if stage.kind == "swiss" and not structural and rounds != cfg.get("rounds"):
-                    structure.set_swiss_rounds(stage, rounds)
-                if structural:
-                    structure.build_games(stage)
-                    messages.info(request, "Games rebuilt — schedule them again.")
-                else:
-                    recompute_category(cat)
+                with transaction.atomic():
+                    stage.config = new_cfg
+                    stage.save()
+                    stage.games.update(duration=stage.duration)
+                    if stage.kind == "swiss" and not structural and rounds != cfg.get("rounds"):
+                        structure.set_swiss_rounds(stage, rounds)
+                    if structural:
+                        structure.build_games(stage)
+                        messages.info(request, "Games rebuilt — schedule them again.")
+                    elif recompute_category(cat) and not request.POST.get("confirm"):
+                        raise ServiceError("This changes who advanced and would clear results in a later stage. "
+                                           "Tick the confirmation box to continue.")
                 touch(t)
                 messages.success(request, "Stage saved.")
                 return redirect(url)
@@ -476,12 +505,12 @@ def stage_detail(request, t, stage_id):
     return page(request, t, "manage/stage.html", "format", stage=stage, cat=cat, form=form, add_form=add_form,
                 rounds=rounds, removable_from=structure.removable_from(rounds),
                 pools=pools, is_first=is_first, teams=cat.teams.all(), source_options=_source_options(stage),
-                tiebreaker_choices=TIEBREAKERS.items(), tbs=tbs[:6], status=stage_status(stage),
+                tiebreaker_choices=tb_choices.items(), tbs=tbs[:6], status=stage_status(stage),
                 unassigned=structure.unassigned_teams(cat) if is_first else [],
                 games=stage.games.select_related("home_team", "away_team", "space", "home_entry__team",
                                                  "away_entry__team", "home_prev", "away_prev",
                                                  "home_entry__source_pool", "away_entry__source_pool")
-                .order_by("round", "pool__order", "index", "id"))
+                .prefetch_related(*SEATS).order_by("round", "pool__order", "index", "id"))
 
 
 @manage()
@@ -491,9 +520,12 @@ def category_add_stage(request, t, cat_id):
                                                        "slots": max(2, cat.teams.count())})
     if request.method == "POST" and form.is_valid():
         d = form.cleaned_data
-        stage = structure.add_stage(cat, d["name"], d["kind"], d["pools"], d["slots"])
-        touch(t)
-        return redirect("m_stage", t.slug, stage.id)
+        try:
+            stage = structure.add_stage(cat, d["name"], d["kind"], d["pools"], d["slots"])
+            touch(t)
+            return redirect("m_stage", t.slug, stage.id)
+        except ServiceError as exc:
+            error(request, exc)
     return page(request, t, "manage/add_stage.html", "format", form=form, cat=cat)
 
 

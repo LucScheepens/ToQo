@@ -83,7 +83,7 @@ class TeamForm(forms.ModelForm):
 
 
 class BulkTeamsForm(forms.Form):
-    names = forms.CharField(widget=forms.Textarea(attrs={"rows": 6, "placeholder": "One team per line"}))
+    names = forms.CharField(widget=forms.Textarea(attrs={"rows": 6, "placeholder": "One name per line"}))
     group = forms.TypedChoiceField(choices=[("", "—")] + Team.GROUPS, coerce=int, empty_value=None, required=False,
                                    label="Starting poule")
 
@@ -105,7 +105,18 @@ class FormatForm(forms.Form):
     grand_final_reset = forms.BooleanField(required=False, initial=True,
                                            label="Grand final reset (if the losers-bracket team wins)")
     rounds = forms.IntegerField(min_value=1, initial=3, required=False, label="Swiss rounds")
+    points = forms.CharField(max_length=60, initial="4, 3, 2, 1, 0", required=False, label="Points per position",
+                             help_text="1st, 2nd, 3rd, … The fifth number is for tables of five.")
+    matches = forms.IntegerField(min_value=1, required=False, label="Matches per player (optional)",
+                                 help_text="Empty = keep drawing matches until you close the tables.")
+    finalists = forms.IntegerField(min_value=0, initial=16, required=False, label="Players in the knockout",
+                                   help_text="0 = no knockout. You can still change this when the tables close.")
     confirm = forms.BooleanField(required=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if isinstance(self.initial.get("points"), list):
+            self.initial["points"] = ", ".join(str(x) for x in self.initial["points"])
 
 
 class StageForm(forms.Form):
@@ -118,12 +129,18 @@ class StageForm(forms.Form):
     rounds = forms.IntegerField(min_value=1, required=False, label="Swiss rounds")
     first_round = forms.ChoiceField(choices=[("seeded", "Top half vs bottom half by seed"), ("random", "Random draw")],
                                     required=False, label="Swiss round 1")
+    points = forms.CharField(max_length=60, required=False, label="Points per position",
+                             help_text="1st, 2nd, 3rd, … The fifth number is for tables of five.")
+    matches = forms.IntegerField(min_value=1, required=False, label="Matches per player",
+                                 help_text="Empty = no limit. Only a player's first matches up to this number count.")
 
 
 class AddStageForm(forms.Form):
     name = forms.CharField(max_length=80, initial="Playoffs")
     kind = forms.ChoiceField(choices=[("rr", "Round robin"), ("se", "Single elimination"),
-                                      ("de", "Double elimination"), ("swiss", "Swiss")])
+                                      ("de", "Double elimination"), ("swiss", "Swiss"),
+                                      ("tables", "Open tables (4 per match, first stage only)"),
+                                      ("tko", "Table knockout (4 per match, best 2 advance)")])
     pools = forms.IntegerField(min_value=1, max_value=26, initial=1, label="Pools / flights")
     slots = forms.IntegerField(min_value=2, max_value=128, initial=4, label="Teams per pool / flight")
 

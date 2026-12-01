@@ -7,8 +7,9 @@ from django.db.models import Max
 
 from engine.bracket import double_elimination, single_elimination
 from engine.roundrobin import round_robin_rounds
+from engine.tables import DEFAULT_POINTS, SEATS, table_knockout
 
-from ..models import Category, Entry, Game, Pool, Stage, Team
+from ..models import Category, Entry, Game, GameSeat, Pool, Stage, Team, Tournament
 from .common import ServiceError
 from .resolution import recompute_category
 
@@ -60,6 +61,19 @@ def _int(params, key, default, lo=None, hi=None):
     return v
 
 
+def parse_points(raw):
+    """"4, 3, 2, 1, 0" → [4, 3, 2, 1, 0]: points for 1st, 2nd, 3rd …"""
+    if isinstance(raw, (list, tuple)):
+        raw = ",".join(str(x) for x in raw)
+    try:
+        points = [int(x) for x in (raw or "").replace(";", ",").replace("-", ",").split(",") if x.strip()]
+    except ValueError:
+        raise ServiceError("Points per position must be whole numbers, e.g. 4, 3, 2, 1, 0.")
+    if points != sorted(points, reverse=True):
+        raise ServiceError("A better position can't give fewer points.")
+    return points[:10] or list(DEFAULT_POINTS)
+
+
 def normalize_params(kind, params, n_teams):
     p = {}
     if kind in ("rr", "rr_playoff"):
@@ -76,6 +90,12 @@ def normalize_params(kind, params, n_teams):
     if kind == "swiss_tiers":
         p["rounds"] = _int(params, "rounds", 3, 1, max(1, n_teams // 2 - 1))
         p["placement"] = params.get("placement") if params.get("placement") in ("none", "third", "all") else "none"
+    if kind == "tables":
+        p["points"] = parse_points(params.get("points"))
+        p["matches"] = _int(params, "matches", 0, 0) or None
+        p["finalists"] = _int(params, "finalists", 16, 0)
+        if 0 < p["finalists"] < SEATS:
+            raise ServiceError(f"A knockout needs at least {SEATS} players (0 = no knockout).")
     if kind == "rr_playoff":
         min_pool = n_teams // p["pools"]
         p["advance_per_pool"] = _int(params, "advance_per_pool", 2, 1, max(1, min_pool))
@@ -137,6 +157,8 @@ def apply_format(category, kind, params=None):
         _fill(Pool.objects.create(stage=s, name="Swiss", order=0), teams)
     elif kind == "swiss_tiers":
         _swiss_tiers(category, teams, p)
+    elif kind == "tables":
+        _open_tables(category, p)
     elif kind != "custom":
         raise ServiceError("Unknown format.")
 
@@ -173,8 +195,64 @@ def _swiss_tiers(category, teams, p):
             Entry.objects.create(pool=flight, position=pos, source_pool=pool, source_rank=rank)
 
 
+def _open_tables(category, p):
+    """Matches are drawn while people play; the best of the standings go to a table knockout."""
+    s = _stage(category, "Open tables", 1, Stage.Kind.TABLES, {"points": p["points"], "matches": p["matches"]})
+    pool = Pool.objects.create(stage=s, name="Open tables", order=0)
+    sync_people(category)
+    if p["finalists"]:
+        ko = _stage(category, "Finals", 2, Stage.Kind.TKO, {})
+        flight = Pool.objects.create(stage=ko, name="Finals", order=0)
+        for pos in range(1, p["finalists"] + 1):
+            Entry.objects.create(pool=flight, position=pos, source_pool=pool, source_rank=pos)
+    t = category.tournament
+    if t.schedule_mode != Tournament.ScheduleMode.QUEUE:
+        t.schedule_mode = Tournament.ScheduleMode.QUEUE
+        t.save(update_fields=["schedule_mode"])
+
+
+def tables_stage(category):
+    """The category's open tables stage, if that is how it starts."""
+    first = category.stages.first()
+    return first if first and first.kind == Stage.Kind.TABLES else None
+
+
+def sync_people(category):
+    """Everyone in the category takes part in its open tables stage."""
+    stage = tables_stage(category)
+    pool = stage.pools.first()
+    pool.entries.filter(team__isnull=True).delete()
+    placed = set(pool.entries.values_list("team_id", flat=True))
+    pos = pool.entries.aggregate(m=Max("position"))["m"] or 0
+    for team in ordered_teams(category):
+        if team.id not in placed:
+            pos += 1
+            Entry.objects.create(pool=pool, position=pos, team=team)
+
+
+def set_finalists(stage, n):
+    """Resize the knockout fed by an open tables stage; returns False if there is none to resize."""
+    ko = stage.category.stages.filter(order__gt=stage.order).first()
+    source = stage.pools.first()
+    if ko is None or ko.kind != Stage.Kind.TKO or ko.pools.count() != 1:
+        return False
+    flight = ko.pools.first()
+    entries = list(flight.entries.all())
+    if any(e.source_pool_id != source.id for e in entries):
+        return False
+    if n != len(entries):
+        flight.entries.filter(position__gt=n).delete()
+        for pos in range(len(entries) + 1, n + 1):
+            Entry.objects.create(pool=flight, position=pos, source_pool=source, source_rank=pos)
+        build_games(ko, recompute=False)
+        renumber(stage.category.tournament)
+    return True
+
+
 def build_games(stage, recompute=True):
     """Delete and regenerate all games of a stage from its pools/slots/config."""
+    if stage.kind == Stage.Kind.TABLES:
+        return  # matches are drawn during play
     stage.games.all().delete()
     cfg = stage.config or {}
     multi = stage.pools.count() > 1
@@ -193,6 +271,18 @@ def build_games(stage, recompute=True):
         elif stage.kind == Stage.Kind.SWISS:
             for r in range(1, (cfg.get("rounds") or 3) + 1):
                 _swiss_round_games(stage, pool, r, n, multi)
+        elif stage.kind == Stage.Kind.TKO:
+            made = {}
+            prefix = f"{pool.short}-" if multi else ""
+            for tbl in table_knockout(n):
+                g = made[tbl.key] = Game.objects.create(
+                    **common, bracket="W", round=tbl.round, index=tbl.index, code=f"{prefix}{tbl.key}",
+                    label=(f"{pool.name} · " if multi else "") + tbl.label)
+                for i, src in enumerate(tbl.seats, start=1):
+                    if src[0] == "seed":
+                        GameSeat.objects.create(game=g, seat=i, entry=entries[src[1] - 1])
+                    else:
+                        GameSeat.objects.create(game=g, seat=i, prev=made[src[1]], prev_position=src[2])
         else:
             if stage.kind == Stage.Kind.SE:
                 bgames = single_elimination(n, cfg.get("placement") or "none")
@@ -309,6 +399,14 @@ def renumber(tournament):
 @transaction.atomic
 def add_stage(category, name, kind, pools, slots):
     order = (category.stages.aggregate(m=Max("order"))["m"] or 0) + 1
+    if kind == Stage.Kind.TABLES:
+        if order > 1:
+            raise ServiceError("Open tables can only be the first stage.")
+        stage = _stage(category, name, order, kind, {"points": list(DEFAULT_POINTS), "matches": None})
+        Pool.objects.create(stage=stage, name=name, order=0)
+        sync_people(category)
+        _mark_custom(category)
+        return stage
     defaults = {"rr": {"cycles": 1}, "se": {"placement": "none"}, "de": {"grand_final_reset": True},
                 "swiss": {"rounds": 3, "first_round": "seeded", "shuffle_seed": random.randrange(1 << 30)}}
     stage = _stage(category, name, order, kind, defaults.get(kind, {}))
@@ -343,6 +441,7 @@ def delete_stage(stage):
 @transaction.atomic
 def resize_pool(pool, slots):
     """Change the number of slots in a pool/flight and rebuild the stage's games."""
+    _no_open_tables(pool.stage)
     entries = list(pool.entries.all())
     for e in entries[slots:]:
         e.delete()
@@ -352,8 +451,14 @@ def resize_pool(pool, slots):
     build_games(pool.stage)
 
 
+def _no_open_tables(stage):
+    if stage.kind == Stage.Kind.TABLES:
+        raise ServiceError("Open tables always contain everyone in the category.")
+
+
 @transaction.atomic
 def add_pool(stage):
+    _no_open_tables(stage)
     n = stage.pools.count()
     name = pool_names(n + 1)[-1] if stage.kind in ("rr", "swiss") else f"Flight {n + 1}"
     Pool.objects.create(stage=stage, name=name, order=n)
@@ -383,6 +488,7 @@ def set_entry(entry, *, team=None, source=None, lock=None):
     ``source`` is "pool:<id>:<rank>", "stage:<id>:<rank>" or "" (none).
     """
     stage = entry.pool.stage
+    _no_open_tables(stage)
     is_first = stage.order == min(s.order for s in stage.category.stages.all())
     with transaction.atomic():
         if source is not None:
@@ -420,7 +526,11 @@ def set_entry(entry, *, team=None, source=None, lock=None):
 
 def teams_changed(category):
     """Regenerate a templated format after the team list changed (SPEC §5)."""
-    if category.format_kind in TEMPLATED:
+    if tables_stage(category):
+        # People come and go without touching what has been played.
+        sync_people(category)
+        recompute_category(category)
+    elif category.format_kind in TEMPLATED:
         if category.teams.count() < 2:
             category.stages.all().delete()
             category.format_kind = ""

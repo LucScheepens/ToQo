@@ -1,7 +1,7 @@
 """Results and game options (SPEC §10)."""
 from django.utils import timezone
 
-from ..models import Game, Stage, Team, Tournament
+from ..models import Game, GameSeat, Stage, Team, Tournament
 from .common import ServiceError, apply_change, touch
 
 
@@ -12,7 +12,7 @@ def _check_live(game):
     if t.status == Tournament.Status.COMPLETED:
         raise ServiceError("The tournament is finished. Reopen it from the Standings page to change results.")
     if not game.teams_known:
-        raise ServiceError("Both teams must be known before a result can be entered.")
+        raise ServiceError("Everyone in the match must be known before a result can be entered.")
     if game.is_bye:
         raise ServiceError("Byes don't need a result.")
     if game.if_necessary and game.status == Game.Status.CANCELLED:
@@ -20,15 +20,62 @@ def _check_live(game):
 
 
 def _elimination(game):
-    return game.stage.kind in (Stage.Kind.SE, Stage.Kind.DE)
+    return game.stage.is_bracket
+
+
+def _two_sided(game):
+    if game.is_multi:
+        raise ServiceError("This match has more than two players: enter everyone's position instead.")
 
 
 def _after(game, was_space):
-    from .scheduling import start_next
+    from .scheduling import fill_free, start_next
 
     t = game.stage.category.tournament
     if t.schedule_mode == Tournament.ScheduleMode.QUEUE and t.auto_queue and was_space is not None:
-        start_next(t, was_space)
+        if game.stage.kind == Stage.Kind.TABLES:
+            fill_free(t)  # a table that was waiting for new opponents may be able to start too
+        else:
+            start_next(t, was_space)
+
+
+def submit_positions(game, outcome, *, user=None, confirm=False):
+    """Result of a multi-player match. ``outcome``: seat id -> (position or None, score or None).
+
+    Without positions they follow from the scores, when everyone has one and none are equal."""
+    _check_live(game)
+    if not game.is_multi:
+        raise ServiceError("This game has two sides: enter a score.")
+    seats = list(game.seats.select_related("team"))
+    n = len(seats)
+    given = {s.id: outcome.get(s.id, (None, None)) for s in seats}
+    positions = {k: v[0] for k, v in given.items()}
+    scores = {k: v[1] for k, v in given.items()}
+    if any(x is not None and x < 0 for x in scores.values()):
+        raise ServiceError("Game scores can't be negative.")
+    if not any(positions.values()) and all(x is not None for x in scores.values()):
+        if len(set(scores.values())) < n:
+            raise ServiceError("Some game scores are equal — pick the finishing order.")
+        order = sorted(scores, key=lambda k: -scores[k])
+        positions = {k: i for i, k in enumerate(order, start=1)}
+    if sorted(p or 0 for p in positions.values()) != list(range(1, n + 1)):
+        raise ServiceError(f"Give every player a different position, 1 to {n}.")
+    queue_space = game.space if game.status == Game.Status.IN_PROGRESS else None
+    text = ", ".join(f"{positions[s.id]}. {s.team}" for s in sorted(seats, key=lambda s: positions[s.id]))
+
+    def change():
+        for s in seats:
+            s.position, s.score = positions[s.id], scores[s.id]
+            s.save(update_fields=["position", "score"])
+        game.status = Game.Status.COMPLETED
+        game.finished_at = game.finished_at or timezone.now()
+        game.save()
+
+    affected = apply_change(game.stage.category, change, confirm=confirm, user=user, verb="result",
+                            text=f"#{game.number} {text}")
+    if not affected:
+        _after(game, queue_space)
+    return affected
 
 
 def submit_games(game, games, winner_side=None, *, user=None, confirm=False):
@@ -51,6 +98,7 @@ def submit_games(game, games, winner_side=None, *, user=None, confirm=False):
 
 def submit_result(game, home_score, away_score, winner_side=None, *, user=None, confirm=False, sets=None):
     _check_live(game)
+    _two_sided(game)
     if home_score is None or away_score is None or home_score < 0 or away_score < 0:
         raise ServiceError("Enter both scores (0 or more).")
     t = game.stage.category.tournament
@@ -85,6 +133,7 @@ def submit_result(game, home_score, away_score, winner_side=None, *, user=None, 
 
 def forfeit(game, forfeiting_side, *, user=None, confirm=False):
     _check_live(game)
+    _two_sided(game)
     if forfeiting_side not in ("H", "A"):
         raise ServiceError("Choose which team forfeits.")
     t = game.stage.category.tournament
@@ -110,9 +159,13 @@ def forfeit(game, forfeiting_side, *, user=None, confirm=False):
 
 def cancel(game, *, user=None, confirm=False):
     if _elimination(game):
-        raise ServiceError("Elimination games can't be cancelled — record a forfeit instead.")
+        raise ServiceError("Elimination games can't be cancelled — record a " +
+                           ("result" if game.is_multi else "forfeit") + " instead.")
 
     def change():
+        if game.stage.kind == Stage.Kind.TABLES:
+            game.delete()  # its players go back to the waiting list
+            return
         game.status = Game.Status.CANCELLED
         game.home_score = game.away_score = None
         game.sets = []
@@ -120,7 +173,7 @@ def cancel(game, *, user=None, confirm=False):
         game.save()
 
     return apply_change(game.stage.category, change, confirm=confirm, user=user, verb="cancel",
-                        text=f"#{game.number} {game.home_label} vs {game.away_label} cancelled")
+                        text=f"#{game.number} {game.matchup} cancelled")
 
 
 def clear_result(game, *, user=None, confirm=False):
@@ -130,6 +183,7 @@ def clear_result(game, *, user=None, confirm=False):
         game.sets = []
         game.winner_side = game.forfeit_side = ""
         game.finished_at = game.started_at = None
+        game.seats.update(position=None, score=None)
         game.save()
 
     return apply_change(game.stage.category, change, confirm=confirm, user=user, verb="clear",
@@ -143,6 +197,8 @@ def set_note(game, note, *, user=None):
 
 
 def swap_home(game, *, user=None):
+    _two_sided(game)
+
     def change():
         for a, b in (("home_entry", "away_entry"), ("home_prev", "away_prev"),
                      ("home_prev_outcome", "away_prev_outcome"), ("home_team", "away_team"),
@@ -160,7 +216,37 @@ def swap_home(game, *, user=None):
                  text=f"#{game.number} home/away swapped")
 
 
+def change_seats(game, teams, *, user=None):
+    """Replace the players of a multi-player match (in seat order)."""
+    cat = game.stage.category
+    if not game.is_multi or game.has_result:
+        raise ServiceError("Clear the result before changing the players.")
+    seats = list(game.seats.all())
+    if len(teams) != len(seats) or len({x.id for x in teams}) != len(teams):
+        raise ServiceError("Pick a different player for every seat.")
+    if any(x.category_id != cat.id for x in teams):
+        raise ServiceError("Players must belong to this category.")
+    if game.status == Game.Status.IN_PROGRESS or game.stage.kind == Stage.Kind.TABLES:
+        taken = GameSeat.objects.filter(game__stage__category=cat, team__in=teams).exclude(game=game)
+        playing = taken.filter(game__status=Game.Status.IN_PROGRESS)
+        planned = taken.filter(game__status=Game.Status.SCHEDULED, game__stage__kind=Stage.Kind.TABLES)
+        other = (playing | planned).select_related("team").first()
+        if other:
+            raise ServiceError(f"{other.team} is already in another match.")
+
+    def change():
+        for s, team in zip(seats, teams):
+            s.team = team
+            s.save(update_fields=["team"])
+        game.manual_teams = True
+        game.save(update_fields=["manual_teams"])
+
+    return apply_change(cat, change, confirm=True, user=user, verb="teams",
+                        text=f"#{game.number} players changed to {', '.join(x.name for x in teams)}")
+
+
 def change_teams(game, home: Team, away: Team, *, user=None):
+    _two_sided(game)
     if game.has_result:
         raise ServiceError("Clear the result before changing the teams.")
     if home == away:

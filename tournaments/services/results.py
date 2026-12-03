@@ -1,6 +1,8 @@
 """Results and game options (SPEC §10)."""
 from django.utils import timezone
 
+from engine.tables import ADVANCE, shared_places
+
 from ..models import Game, GameSeat, Stage, Team, Tournament
 from .common import ServiceError, apply_change, touch
 
@@ -42,7 +44,9 @@ def _after(game, was_space):
 def submit_positions(game, outcome, *, user=None, confirm=False):
     """Result of a multi-player match. ``outcome``: seat id -> (position or None, score or None).
 
-    Without positions they follow from the scores, when everyone has one and none are equal."""
+    Without positions they follow from the scores, when everyone has one. Players can share a place:
+    give them the same number (or the same score) and they both get the worst place of their group,
+    e.g. 1, 2, 3, 3 at a table of four becomes 1, 2, 4, 4."""
     _check_live(game)
     if not game.is_multi:
         raise ServiceError("This game has two sides: enter a score.")
@@ -54,12 +58,14 @@ def submit_positions(game, outcome, *, user=None, confirm=False):
     if any(x is not None and x < 0 for x in scores.values()):
         raise ServiceError("Game scores can't be negative.")
     if not any(positions.values()) and all(x is not None for x in scores.values()):
-        if len(set(scores.values())) < n:
-            raise ServiceError("Some game scores are equal — pick the finishing order.")
-        order = sorted(scores, key=lambda k: -scores[k])
-        positions = {k: i for i, k in enumerate(order, start=1)}
-    if sorted(p or 0 for p in positions.values()) != list(range(1, n + 1)):
-        raise ServiceError(f"Give every player a different position, 1 to {n}.")
+        positions = shared_places({k: -v for k, v in scores.items()})
+    elif any(not p or p > n for p in positions.values()):
+        raise ServiceError(f"Give every player a place from 1 to {n} (the same number for a tie), "
+                           "or enter everyone's game score.")
+    else:
+        positions = shared_places(positions)
+    if game.stage.is_bracket and sorted(positions.values())[:ADVANCE] != list(range(1, ADVANCE + 1)):
+        raise ServiceError(f"In the knockout the top {ADVANCE} places can't be shared: decide the tie first.")
     queue_space = game.space if game.status == Game.Status.IN_PROGRESS else None
     text = ", ".join(f"{positions[s.id]}. {s.team}" for s in sorted(seats, key=lambda s: positions[s.id]))
 

@@ -105,8 +105,9 @@ class FormatForm(forms.Form):
     grand_final_reset = forms.BooleanField(required=False, initial=True,
                                            label="Grand final reset (if the losers-bracket team wins)")
     rounds = forms.IntegerField(min_value=1, initial=3, required=False, label="Swiss rounds")
-    points = forms.CharField(max_length=60, initial="4, 3, 2, 1, 0", required=False, label="Points per position",
-                             help_text="1st, 2nd, 3rd, … The fifth number is for tables of five.")
+    points = forms.CharField(max_length=60, initial="4, 3, 2, 1, 1", required=False, label="Points per position",
+                             help_text="1st, 2nd, 3rd, … The fifth number is for tables of five. "
+                                       "Players who tie share the lowest place of their group.")
     matches = forms.IntegerField(min_value=1, required=False, label="Matches per player (optional)",
                                  help_text="Empty = keep drawing matches until you close the tables.")
     finalists = forms.IntegerField(min_value=0, initial=16, required=False, label="Players in the knockout",
@@ -130,7 +131,8 @@ class StageForm(forms.Form):
     first_round = forms.ChoiceField(choices=[("seeded", "Top half vs bottom half by seed"), ("random", "Random draw")],
                                     required=False, label="Swiss round 1")
     points = forms.CharField(max_length=60, required=False, label="Points per position",
-                             help_text="1st, 2nd, 3rd, … The fifth number is for tables of five.")
+                             help_text="1st, 2nd, 3rd, … The fifth number is for tables of five. "
+                                       "Players who tie share the lowest place of their group.")
     matches = forms.IntegerField(min_value=1, required=False, label="Matches per player",
                                  help_text="Empty = no limit. Only a player's first matches up to this number count.")
 

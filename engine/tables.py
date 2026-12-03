@@ -15,7 +15,7 @@ TeamId = Hashable
 SEATS = 4
 MAX_SEATS = 5
 ADVANCE = 2  # per table in a knockout
-DEFAULT_POINTS = [4, 3, 2, 1, 0]
+DEFAULT_POINTS = [4, 3, 2, 1, 1]  # a table of five: the last two both get 1
 
 TABLE_TIEBREAKERS = {
     "points": "Points",
@@ -71,6 +71,17 @@ def is_repeat(group: Sequence[Person]) -> bool:
     """Three or more of the group just came from the same match."""
     counts = Counter(p.last_match for p in group if p.last_match is not None)
     return max(counts.values(), default=0) >= 3
+
+
+def shared_places(order: dict) -> dict:
+    """Finishing places from ``order`` (key -> lower is better). Equal values share the worst place
+    of their group: two players level at the bottom of a table of four are both 4th."""
+    out, done = {}, 0
+    for value in sorted(set(order.values())):
+        group = [k for k, v in order.items() if v == value]
+        done += len(group)
+        out.update({k: done for k in group})
+    return out
 
 
 # -- standings ---------------------------------------------------------------------

@@ -28,7 +28,7 @@ Create a tournament with the sport **Pass the Pigs** (or choose the format *Open
 2. **Venues**: add 4 or 5 tables. **Review & publish**.
 3. **Queue board**: *Fill all free tables*. Matches of four are drawn from whoever is free, least played first
    and preferably people who haven't met; a fifth player joins when that lets everybody play.
-4. **Result**: tap the players in finishing order. Points per position (default 4, 3, 2, 1, 0) and an optional
+4. **Result**: tap the players in finishing order. Points per position (default 4, 3, 2, 1, 1; players who tie share the lowest place) and an optional
    number of matches per player are set on the stage page under Format.
 5. **Close the tables** on the queue board, choose the number of finalists, and review & fill the knockout:
    four per table, the best two advance, up to one final.

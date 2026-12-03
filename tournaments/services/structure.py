@@ -62,13 +62,13 @@ def _int(params, key, default, lo=None, hi=None):
 
 
 def parse_points(raw):
-    """"4, 3, 2, 1, 0" → [4, 3, 2, 1, 0]: points for 1st, 2nd, 3rd …"""
+    """"4, 3, 2, 1, 1" → [4, 3, 2, 1, 1]: points for 1st, 2nd, 3rd …"""
     if isinstance(raw, (list, tuple)):
         raw = ",".join(str(x) for x in raw)
     try:
         points = [int(x) for x in (raw or "").replace(";", ",").replace("-", ",").split(",") if x.strip()]
     except ValueError:
-        raise ServiceError("Points per position must be whole numbers, e.g. 4, 3, 2, 1, 0.")
+        raise ServiceError("Points per position must be whole numbers, e.g. 4, 3, 2, 1, 1.")
     if points != sorted(points, reverse=True):
         raise ServiceError("A better position can't give fewer points.")
     return points[:10] or list(DEFAULT_POINTS)

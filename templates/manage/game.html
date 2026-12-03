@@ -50,7 +50,7 @@
             </li>
           {% endfor %}
         </ol>
-        <p class="muted small">Game scores are optional and break ties in the standings. With a score for everyone you can leave the order empty.</p>
+        <p class="muted small"><strong>A tie?</strong> Give those players the same number: they share the lowest place, so two players level at the bottom of a table of four are both 4th. Game scores are optional and break ties in the standings; with a score for everyone you can leave the places empty and equal scores tie automatically.</p>
         <button class="btn" type="submit">{% if game.has_result %}Update result{% else %}Submit result{% endif %}</button>
       </form>
     {% else %}

@@ -110,14 +110,30 @@ class OpenTablesTests(PigsCase):
         seats = g.seat_list
         results.submit_positions(g, {s.id: (i, None) for i, s in enumerate(reversed(seats), 1)})
         pts = {r.team.id: r.pts for r in self.rows()}
-        self.assertEqual([pts[s.team_id] for s in reversed(seats)], [4, 3, 2, 1, 0])
+        self.assertEqual([pts[s.team_id] for s in reversed(seats)], [4, 3, 2, 1, 1])
+
+    def test_shared_places(self):
+        scheduling.fill_free(self.t)
+        four = next(g for g in self.live() if len(g.team_ids) == 4)
+        a, b, c, d = four.seat_list
+        # typed as 1, 2, 3, 3: both tied players become last
+        results.submit_positions(four, {a.id: (1, None), b.id: (2, None), c.id: (3, None), d.id: (3, None)})
+        self.assertEqual([s.position for s in Game.objects.get(pk=four.pk).seat_list], [1, 2, 4, 4])
+        # from equal scores, at a table of five
+        five = next(g for g in self.live() if len(g.team_ids) == 5)
+        scores = [104, 0, 61, 0, 30]
+        results.submit_positions(five, {s.id: (None, x) for s, x in zip(five.seat_list, scores)})
+        self.assertEqual([s.position for s in Game.objects.get(pk=five.pk).seat_list], [1, 5, 2, 5, 3])
+        pts = {r.team.id: r.pts for r in self.rows()}
+        self.assertEqual([pts[s.team_id] for s in four.seat_list], [4, 3, 1, 1])
+        self.assertEqual([pts[s.team_id] for s in five.seat_list], [4, 1, 3, 1, 2])
 
     def test_positions_validated_and_derived_from_scores(self):
         scheduling.fill_free(self.t)
         g = self.live()[0]
         seats = g.seat_list
-        for bad in ({}, {s.id: (1, None) for s in seats}, {s.id: (None, 50) for s in seats},
-                    {s.id: (i + 2, None) for i, s in enumerate(seats)}):
+        for bad in ({}, {seats[0].id: (1, None)}, {s.id: (i + 2, None) for i, s in enumerate(seats)},
+                    {s.id: (None, 50 if i else None) for i, s in enumerate(seats)}):
             with self.assertRaises(ServiceError):
                 results.submit_positions(g, bad)
         results.submit_positions(g, {s.id: (None, 10 * i) for i, s in enumerate(seats)})
@@ -180,7 +196,12 @@ class OpenTablesTests(PigsCase):
         self.assertNotIn(gone.id, [e.team_id for e in entries])
         self.assertEqual([len(g.team_ids) for g in ko.games.order_by("id")], [5, 5, 0])
         # a knockout result, then a correction of the open tables that would undo it needs confirmation
-        self.play(ko.games.order_by("id").first())
+        first = ko.games.order_by("id").first()
+        tied = {s.id: (1 if i < 2 else 3, None) for i, s in enumerate(first.seat_list)}
+        self.assertRaisesMessage(ServiceError, "can't be shared", results.submit_positions, first, tied)
+        tied = {s.id: (min(i + 1, 3), None) for i, s in enumerate(first.seat_list)}  # 1, 2, then a shared last
+        results.submit_positions(first, tied)
+        self.assertEqual(sorted(s.position for s in first.seats.all()), [1, 2, 5, 5, 5])
         g = self.stage.games.order_by("id").first()
         flipped = {s.id: (len(g.seat_list) + 1 - s.position, None) for s in g.seat_list}
         self.assertTrue(results.submit_positions(g, flipped))
